@@ -9,3 +9,4 @@ fuzz_ianus
 .DS_Store
 .vscode/
 cbom.json
+*.cdx.json

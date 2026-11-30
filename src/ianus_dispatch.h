@@ -128,16 +128,6 @@ static int dispAsciiCaseEqN(const char *a, const char *b, size_t n) {
     return 1;
 }
 
-static const DispatchApi *matchDispatchApi(const char *tok, size_t tokLen) {
-    for (size_t i = 0; dispatchApis[i].func != NULL; i++) {
-        if (dispatchApis[i].funcLen == tokLen &&
-            memcmp(dispatchApis[i].func, tok, tokLen) == 0) {
-            return &dispatchApis[i];
-        }
-    }
-    return NULL;
-}
-
 static const CryptoRule *matchStringToken(const char *tok, size_t tokLen) {
     if (tokLen == 0) return NULL;
     for (size_t i = 0; stringRules[i].rule.symbol != NULL; i++) {

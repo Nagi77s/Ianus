@@ -29,7 +29,7 @@
 #include <sys/stat.h>
 #endif
 
-#define IANUS_VERSION   "1.1.1"
+#define IANUS_VERSION   "1.2.0"
 #include "ianus_bin.h"
 #define MAX_FILE_SIZE   (64UL * 1024UL * 1024UL) /* skip files larger than 64 MiB */
 #define MAX_DIR_DEPTH   128
@@ -323,17 +323,82 @@ static void findingListPush(FindingList *list, const char *file,
 
 /* ========================== 4. Zero-Copy C Lexer ============================ */
 
-static const CryptoRule *matchRule(const char *tok, size_t tokLen) {
-    for (size_t i = 0; rules[i].symbol != NULL; i++) {
-        if (tokLen == rules[i].symbolLen &&
-            memcmp(tok, rules[i].symbol, tokLen) == 0) {
-            return &rules[i];
-        }
+#include "ianus_dispatch.h"
+
+/*
+ * Symbol lookup. Every identifier in every scanned file is looked up, so this
+ * is the hot path: a linear walk over ~140 entries took 90 % of the scan
+ * time. The rule table and the dispatch API table are indexed once into a
+ * fixed-size open-addressing hash table (FNV-1a, linear probing). Most
+ * identifiers then cost one hash and one empty-slot check. No allocation:
+ * the table is static and filled on first use.
+ */
+#define SYM_TABLE_SIZE 512u     /* power of two, kept under 50 % load */
+
+typedef struct {
+    const char *name;           /* NULL = empty slot */
+    size_t len;
+    const CryptoRule *rule;     /* identifier rule, if any */
+    const DispatchApi *disp;    /* dispatch API, if any */
+} SymSlot;
+
+static SymSlot gSymTable[SYM_TABLE_SIZE];
+static int gSymTableReady = 0;
+
+static uint32_t symHash(const char *s, size_t len) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (unsigned char)s[i];
+        h *= 16777619u;
     }
-    return NULL;
+    return h;
 }
 
-#include "ianus_dispatch.h"
+static SymSlot *symSlotFor(const char *name, size_t len) {
+    uint32_t idx = symHash(name, len) & (SYM_TABLE_SIZE - 1u);
+    for (;;) {
+        SymSlot *slot = &gSymTable[idx];
+        if (slot->name == NULL ||
+            (slot->len == len && memcmp(slot->name, name, len) == 0)) {
+            return slot;
+        }
+        idx = (idx + 1u) & (SYM_TABLE_SIZE - 1u);
+    }
+}
+
+static void symTableBuild(void) {
+    size_t nRules = sizeof(rules) / sizeof(rules[0]) - 1u;
+    size_t nDisp = sizeof(dispatchApis) / sizeof(dispatchApis[0]) - 1u;
+    if (2u * (nRules + nDisp) > SYM_TABLE_SIZE) {
+        fprintf(stderr, "ianus: symbol table too small, raise SYM_TABLE_SIZE\n");
+        exit(EXIT_IO_ERROR);
+    }
+    for (size_t i = 0; i < nRules; i++) {
+        SymSlot *slot = symSlotFor(rules[i].symbol, rules[i].symbolLen);
+        slot->name = rules[i].symbol;
+        slot->len = rules[i].symbolLen;
+        if (slot->rule == NULL) slot->rule = &rules[i];   /* first rule wins */
+    }
+    for (size_t i = 0; i < nDisp; i++) {
+        SymSlot *slot = symSlotFor(dispatchApis[i].func, dispatchApis[i].funcLen);
+        slot->name = dispatchApis[i].func;
+        slot->len = dispatchApis[i].funcLen;
+        slot->disp = &dispatchApis[i];
+    }
+    gSymTableReady = 1;
+}
+
+/* Returns the slot for an identifier, or NULL if it is not a known symbol. */
+static const SymSlot *lookupSymbol(const char *tok, size_t tokLen) {
+    if (!gSymTableReady) symTableBuild();
+    const SymSlot *slot = symSlotFor(tok, tokLen);
+    return slot->name != NULL ? slot : NULL;
+}
+
+static const CryptoRule *matchRule(const char *tok, size_t tokLen) {
+    const SymSlot *slot = lookupSymbol(tok, tokLen);
+    return slot != NULL ? slot->rule : NULL;
+}
 
 /* Short symbols such as MD5 or RC4 are also common enum values; only count
  * them when the next non-blank character is '('. */
@@ -527,16 +592,16 @@ void scanBuffer(const char *buf, size_t len, const char *filename, FindingList *
                 }
             }
 
-            const CryptoRule *rule = matchRule(buf + start, i - start);
-            if (rule != NULL) {
-                if (!rule->requireCall || isFollowedByParen(buf, len, i)) {
-                    findingListPush(out, filename, line, col, rule);
-                }
+            const SymSlot *sym = lookupSymbol(buf + start, i - start);
+            if (sym == NULL) continue;
+            const CryptoRule *rule = sym->rule;
+            if (rule != NULL &&
+                (!rule->requireCall || isFollowedByParen(buf, len, i))) {
+                findingListPush(out, filename, line, col, rule);
             }
-            const DispatchApi *disp = matchDispatchApi(buf + start, i - start);
-            if (disp != NULL) {
+            if (sym->disp != NULL) {
                 scanDispatchCallArgs(buf, len, i, line, col + (i - start),
-                                     disp->kind, filename, out);
+                                     sym->disp->kind, filename, out);
             }
             continue;
         }

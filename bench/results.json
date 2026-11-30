@@ -4,133 +4,133 @@
   "projects": {
     "curl": {
       "ianus": {
-        "median_s": 0.1309,
-        "peak_rss_mib": 2.0,
+        "median_s": 0.0571,
+        "peak_rss_mib": 2.1,
         "matches": 16
       },
       "grep": {
-        "median_s": 0.0518,
+        "median_s": 0.0478,
         "peak_rss_mib": 4.2,
         "matches": 68
       },
       "ripgrep": {
-        "median_s": 0.018,
+        "median_s": 0.0222,
         "peak_rss_mib": 6.6,
         "matches": 68
       },
       "semgrep": {
-        "median_s": 6.7678,
-        "peak_rss_mib": 147.0,
+        "median_s": 6.4025,
+        "peak_rss_mib": 148.9,
         "matches": 8
       }
     },
     "nginx": {
       "ianus": {
-        "median_s": 0.0716,
+        "median_s": 0.0353,
         "peak_rss_mib": 1.9,
         "matches": 13
       },
       "grep": {
-        "median_s": 0.03,
+        "median_s": 0.0324,
         "peak_rss_mib": 3.8,
         "matches": 30
       },
       "ripgrep": {
-        "median_s": 0.0121,
-        "peak_rss_mib": 6.7,
+        "median_s": 0.0119,
+        "peak_rss_mib": 6.5,
         "matches": 30
       },
       "semgrep": {
-        "median_s": 4.7578,
-        "peak_rss_mib": 141.1,
+        "median_s": 4.3153,
+        "peak_rss_mib": 140.7,
         "matches": 2
       }
     },
     "openssh-portable": {
       "ianus": {
-        "median_s": 0.0614,
+        "median_s": 0.0281,
         "peak_rss_mib": 2.7,
         "matches": 93
       },
       "grep": {
-        "median_s": 0.0297,
+        "median_s": 0.0296,
         "peak_rss_mib": 4.3,
         "matches": 129
       },
       "ripgrep": {
-        "median_s": 0.0139,
-        "peak_rss_mib": 6.5,
+        "median_s": 0.0135,
+        "peak_rss_mib": 6.6,
         "matches": 129
       },
       "semgrep": {
-        "median_s": 7.2809,
-        "peak_rss_mib": 155.8,
+        "median_s": 7.711,
+        "peak_rss_mib": 156.3,
         "matches": 58
       }
     },
     "redis": {
       "ianus": {
-        "median_s": 0.138,
-        "peak_rss_mib": 2.5,
+        "median_s": 0.076,
+        "peak_rss_mib": 2.6,
         "matches": 28
       },
       "grep": {
-        "median_s": 0.0654,
+        "median_s": 0.0727,
         "peak_rss_mib": 3.7,
         "matches": 56
       },
       "ripgrep": {
-        "median_s": 0.0234,
-        "peak_rss_mib": 6.5,
+        "median_s": 0.0177,
+        "peak_rss_mib": 6.4,
         "matches": 56
       },
       "semgrep": {
-        "median_s": 7.4018,
-        "peak_rss_mib": 217.6,
+        "median_s": 7.751,
+        "peak_rss_mib": 227.7,
         "matches": 22
       }
     },
     "git": {
       "ianus": {
-        "median_s": 0.1451,
+        "median_s": 0.0858,
         "peak_rss_mib": 2.3,
         "matches": 10
       },
       "grep": {
-        "median_s": 0.0628,
-        "peak_rss_mib": 4.0,
+        "median_s": 0.0728,
+        "peak_rss_mib": 4.1,
         "matches": 98
       },
       "ripgrep": {
-        "median_s": 0.0198,
-        "peak_rss_mib": 6.5,
+        "median_s": 0.0264,
+        "peak_rss_mib": 6.6,
         "matches": 98
       },
       "semgrep": {
-        "median_s": 12.5505,
-        "peak_rss_mib": 179.9,
+        "median_s": 13.9717,
+        "peak_rss_mib": 181.9,
         "matches": 2
       }
     },
     "postgres": {
       "ianus": {
-        "median_s": 0.4008,
-        "peak_rss_mib": 2.5,
+        "median_s": 0.2168,
+        "peak_rss_mib": 2.6,
         "matches": 10
       },
       "grep": {
-        "median_s": 0.2253,
+        "median_s": 0.2122,
         "peak_rss_mib": 3.8,
         "matches": 99
       },
       "ripgrep": {
-        "median_s": 0.0458,
-        "peak_rss_mib": 6.5,
+        "median_s": 0.0447,
+        "peak_rss_mib": 6.6,
         "matches": 99
       },
       "semgrep": {
-        "median_s": 8.3507,
-        "peak_rss_mib": 164.2,
+        "median_s": 9.0688,
+        "peak_rss_mib": 167.3,
         "matches": 5
       }
     }

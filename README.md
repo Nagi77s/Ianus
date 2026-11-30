@@ -20,7 +20,7 @@ $ ianus examples/openssl3_migration.c
 [HNDL-CRITICAL] examples/openssl3_migration.c:24:35: X25519 (X25519) -> Upgrade standalone X25519 group to hybrid X25519MLKEM768
 [BROKEN-CLASSIC] examples/openssl3_migration.c:28:33: EVP_md5 (MD5) -> Replace EVP_md5() with EVP_sha256() or EVP_sha3_256()
 
-ianus 1.1.1: scanned 1 file(s), 5 finding(s) [broken-classic: 1, hndl-critical: 2, quantum-signature: 0, pqc-ready: 2]
+ianus 1.2.0: scanned 1 file(s), 5 finding(s) [broken-classic: 1, hndl-critical: 2, quantum-signature: 0, pqc-ready: 2]
 ```
 
 ## Why
@@ -64,7 +64,7 @@ jobs:
       security-events: write      # for code-scanning alerts
     steps:
       - uses: actions/checkout@v4
-      - uses: Nagi77s/Ianus@v1.1.1
+      - uses: Nagi77s/Ianus@v1.2.0
         with:
           path: src
           fail-on: broken          # broken | hndl | signature | never
@@ -141,7 +141,7 @@ third_party/
 ## Results on real projects
 
 On curl, nginx, OpenSSH, Redis, Git and PostgreSQL (3.5 M lines in total),
-ianus runs at about 3.7 M lines/s on one core, and 82 % of its findings are
+ianus runs at about 6.9 M lines/s on one core, and 82 % of its findings are
 real call sites (the rest are declarations and macro aliases). It correctly
 picks out OpenSSH's hybrid `mlkem768x25519` key exchange next to the
 classical algorithms kept for compatibility. Full write-up, including the
@@ -154,13 +154,13 @@ Same 121 symbols, same six projects, one thread each
 
 | Tool | Time | Peak memory | What it reports |
 |---|---:|---:|---|
-| ripgrep | 0.13 s | 6.6 MiB | 480 lines, about 2/3 of the matches in comments, strings and log messages |
+| ripgrep | 0.14 s | 6.6 MiB | 480 lines, about 2/3 of the matches in comments, strings and log messages |
 | grep | 0.47 s | 4.3 MiB | same as ripgrep |
-| **ianus** | **0.95 s** | **2.7 MiB** | **170 lines; misses none of the code matches grep finds** |
-| Semgrep | 47.1 s | 218 MiB | 97 lines; drops real calls in files it cannot fully parse |
+| **ianus** | **0.50 s** | **2.7 MiB** | **170 lines; misses none of the code matches grep finds** |
+| Semgrep | 49.2 s | 228 MiB | 97 lines; drops real calls in files it cannot fully parse |
 
-grep is faster; ianus is the one whose output you can act on without
-reading two lines of noise for every real hit.
+ianus is as fast as grep, and its output can be acted on without reading two
+lines of noise for every real hit.
 
 ## How it works
 

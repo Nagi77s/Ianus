@@ -1,0 +1,10 @@
+# Copy to .ianusignore. Patterns follow .gitignore rules:
+#   dir/        directories only      *  within one path segment
+#   **/         any depth             !  re-include (last match wins)
+# Patterns containing '/' are relative to the scanned root.
+
+third_party/
+vendor/
+**/tests/**
+*.pb.c
+!third_party/our_fork/

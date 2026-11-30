@@ -1,0 +1,62 @@
+# Changelog
+
+All notable changes are listed here. The project follows
+[Semantic Versioning](https://semver.org/).
+
+## [1.1.0] - unreleased
+
+### Added
+- `--sarif`: SARIF 2.1.0 output for GitHub code scanning, one rule per risk
+  tier with `security-severity` so alerts are ranked correctly.
+- Reusable GitHub Action (`uses: Nagi77s/Ianus@v1`) that uploads SARIF and
+  writes a CycloneDX CBOM.
+- `--fail-on broken|hndl|signature|never` to choose which tier fails CI.
+- `--include-exports` to also report crypto symbols a binary defines.
+- `-q/--quiet` to drop the summary line in text mode.
+- OpenSSL 3 key-type IDs (`EVP_PKEY_RSA`, `EVP_PKEY_EC`, `EVP_PKEY_ED25519`,
+  ...) and `EVP_RSA_gen`/`EVP_EC_gen`, the usual way OpenSSL 3 code selects
+  an asymmetric algorithm.
+- More rules: mbedTLS PSA Crypto algorithm IDs, Apple CommonCrypto cipher
+  constants, BSD `MD5Init`/`SHA1Init`, SUPERCOP-style `crypto_kem_mlkem768_*`
+  and `crypto_sign_ed25519` (OpenSSH), `EVP_md4`, `EVP_des_ecb`, `EVP_bf_cbc`.
+- C++ and Objective-C files (`.cc .cpp .cxx .hpp .hh .m .mm` ...) are picked
+  up when walking directories.
+- `"kind"` field in JSON output (`source`, `binary-import`, `binary-export`).
+- End-to-end CLI test suite (`make e2e`), CBOM/SARIF schema validation and a
+  60-second libFuzzer run in CI, GCC and Clang build matrix.
+- [Real-world scan report](docs/real-world-scans.md) on curl, nginx,
+  OpenSSH, Redis, Git and PostgreSQL.
+
+### Changed
+- Binary scanning reports only **imported** (undefined) symbols by default.
+  Scanning `libcrypto.so` no longer lists every algorithm it implements.
+- Binary findings print as `file: imports SYMBOL` instead of `file:0:0:`.
+- CBOM occurrences use the CycloneDX `symbol` field; binary occurrences are
+  tagged `binary-import` / `binary-export` in `additionalContext`.
+- DSA is classified `BROKEN-CLASSIC` consistently (withdrawn in FIPS 186-5).
+- `.ianusignore` patterns containing `/` are matched relative to the scanned
+  root, so they also work when the root is an absolute path.
+- Versioned shared objects (`libfoo.so.3`) and `.o` files are recognised.
+- Makefile uses `$(CC)` instead of hard-coding clang.
+
+### Fixed
+- C++14 digit separators (`1'000'000`) were lexed as character literals and
+  could hide the code that followed.
+- C++11 raw strings (`R"(...)"`) containing quotes could end the literal early.
+
+## [1.0.0] - 2026-11-30
+
+- CycloneDX 1.6 CBOM output, `.ianusignore`, man page and `make install`.
+
+## [0.3.0] - 2026-11-30
+
+- Rules for mbedTLS, wolfSSL, libsodium and liboqs; detection of algorithms
+  passed by name to OpenSSL EVP / TLS APIs; `PQC-READY` tier.
+
+## [0.2.0] - 2026-11-30
+
+- ELF64, Mach-O 64-bit and Universal binary symbol scanning.
+
+## [0.1.0] - 2026-11-30
+
+- First release: zero-copy C lexer, three risk tiers, text and JSON output.

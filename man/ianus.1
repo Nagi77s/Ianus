@@ -1,62 +1,137 @@
-.TH IANUS 1 "2026-11-30" "ianus 1.0.0" "User Commands"
+.TH IANUS 1 "2026-11-30" "ianus 1.1.0" "User Commands"
 .SH NAME
-ianus \- zero-dependency C/C++ source and binary cryptographic scanner
+ianus \- find classical and quantum-vulnerable cryptography in C/C++ code and binaries
 .SH SYNOPSIS
 .B ianus
-.RB [ \-\-json | \-\-cbom ]
-.RB [ \-\-ignore-file
+.RB [ \-\-json | \-\-cbom | \-\-sarif ]
+.RB [ \-\-fail\-on
+.IR tier ]
+.RB [ \-\-include\-exports ]
+.RB [ \-\-ignore\-file
 .IR file ]
-.RB [ \-\-no-ignore ]
+.RB [ \-\-no\-ignore ]
+.RB [ \-q ]
 .RB [ \-\- ]
 .I path
 .RI [ path\ ... ]
 .SH DESCRIPTION
 .B ianus
-is a pure C99 static and binary scanner that identifies classical, HNDL-critical,
-quantum-signature, and post-quantum-ready cryptographic primitives across C/C++
-source trees and compiled ELF64, Mach-O 64-bit, and Universal Fat binaries.
+scans C, C++ and Objective-C source trees and compiled ELF64, Mach-O 64-bit
+and Universal (Fat) binaries for cryptographic primitives, and classifies
+each finding by migration urgency:
+.TP
+.B BROKEN-CLASSIC
+broken or withdrawn on classical hardware (MD5, SHA-1, DES, 3DES, RC4,
+Blowfish, DSA).
+.TP
+.B HNDL-CRITICAL
+key exchange or public-key encryption that a quantum computer could break
+retroactively ("Harvest Now, Decrypt Later"): RSA, DH, ECDH, X25519, X448.
+.TP
+.B QUANTUM-SIGNATURE
+signatures forgeable with Shor's algorithm: ECDSA, Ed25519, Ed448, RSA-PSS.
+.TP
+.B PQC-READY
+NIST post-quantum primitives (ML-KEM, ML-DSA, SLH-DSA) and hybrid TLS groups;
+reported for inventory only.
+.PP
+Directories are walked recursively. Files with a C-family extension are
+lexed as source; shared objects, object files and executables are inspected
+through their symbol tables. A path named explicitly on the command line is
+always scanned, whatever its extension. Symbolic links below a directory are
+not followed.
 .SH OPTIONS
 .TP
 .B \-\-json
-Emit a compact JSON report containing summary counters and raw findings.
+Write a JSON report with summary counters and one object per finding.
 .TP
 .B \-\-cbom
-Emit an OWASP CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) JSON document
-with deduplicated \fBcryptographic-asset\fR components, verified OIDs, NIST
-quantum security levels, and CNSA 2.0 transition metadata.
+Write an OWASP CycloneDX 1.6 Cryptography Bill of Materials. Each distinct
+algorithm becomes one
+.B cryptographic-asset
+component listing all its occurrences.
 .TP
-.BI \-\-ignore-file " file"
-Load exclusion rules from \fIfile\fR instead of automatically looking for
-\fB.ianusignore\fR in the current working directory.
+.B \-\-sarif
+Write SARIF 2.1.0, suitable for GitHub code scanning
+.RB ( github/codeql-action/upload-sarif ).
 .TP
-.B \-\-no-ignore
-Ignore any \fB.ianusignore\fR file and audit all reachable files.
+.BI \-\-fail\-on " tier"
+Lowest tier that makes
+.B ianus
+exit with status 1:
+.BR broken ,
+.BR hndl ,
+.B signature
+(default) or
+.BR never .
+.TP
+.B \-\-include\-exports
+For binaries, also report cryptographic symbols the binary defines. By
+default only imported (undefined) symbols are reported, i.e. functions the
+binary calls.
+.TP
+.BI \-\-ignore\-file " file"
+Read ignore patterns from
+.I file
+instead of
+.B .ianusignore
+in the current directory.
+.TP
+.B \-\-no\-ignore
+Do not read any ignore file.
+.TP
+.BR \-q ", " \-\-quiet
+In text mode, do not print the summary line.
 .TP
 .BR \-v ", " \-\-version
-Print version information and exit.
+Print the version and exit.
 .TP
 .BR \-h ", " \-\-help
-Print usage summary and exit.
-.SH IGNORE FILE FORMAT
-If \fB.ianusignore\fR is present, each non-empty line not starting with \fB#\fR
-defines a glob pattern supporting \fB*\fR (single path segment), \fB**\fR
-(recursive), \fB?\fR (single character), trailing \fB/\fR (directories only),
-and leading \fB!\fR (negation, last-match-wins).
+Print a usage summary and exit.
+.SH IGNORE FILE
+Each non-empty line not starting with
+.B #
+is a glob:
+.B *
+matches within one path segment,
+.B **
+across segments,
+.B ?
+one character; a trailing
+.B /
+restricts the rule to directories and a leading
+.B !
+re-includes a path (last match wins). Patterns containing
+.B /
+are matched against the path relative to the scanned root; others match the
+file or directory name at any depth.
 .SH EXIT STATUS
 .TP
 .B 0
-Clean scan: no vulnerable primitives found (\fBpqc-ready\fR primitives do not fail CI).
+No finding at or above the
+.B \-\-fail\-on
+tier.
 .TP
 .B 1
-One or more vulnerable cryptographic primitives were detected.
+Vulnerable cryptography was found.
 .TP
 .B 2
-Invalid command-line usage or I/O error.
+Usage error or I/O error.
 .SH EXAMPLES
 .nf
-ianus src/ build/libcrypto.dylib
+ianus src/
+ianus \-\-fail\-on broken src/ build/libapp.so
 ianus \-\-cbom src/ > cbom.cdx.json
-ianus \-\-no-ignore \-\-json examples/
+ianus \-\-sarif src/ > ianus.sarif
+ianus \-\-include\-exports /usr/lib/libcrypto.so.3
 .fi
+.SH LIMITATIONS
+.B ianus
+is a lexical scanner. Algorithms chosen through variables or configuration,
+custom implementations with unusual names and names built by macro token
+pasting are not detected.
+.SH SEE ALSO
+.UR https://github.com/Nagi77s/Ianus
+.UE
 .SH LICENSE
 AGPL-3.0-only

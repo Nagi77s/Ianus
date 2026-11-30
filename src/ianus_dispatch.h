@@ -1,18 +1,14 @@
 /*
- * ianus_dispatch.h - Zero-copy, bounded call-argument string scanner.
+ * ianus_dispatch.h - detects algorithms selected at runtime by name, e.g.
+ * EVP_MD_fetch(NULL, "MD5", NULL) or SSL_CTX_set1_groups_list(ctx, "X25519").
  *
- * Scelte architetturali (stile antirez):
- * 1. Nessun AST, nessuna regex, nessuna malloc(): lavora esclusivamente su
- *    slice (ptr, len) del buffer già mappato in memoria.
- * 2. Lookahead rigorosamente limitato (IANUS_DISPATCH_MAX_SCAN byte): impedisce
- *    degrado quadratico O(N^2) su sorgenti patologici o input libFuzzer con
- *    migliaia di parentesi aperte senza chiusura.
- * 3. Confronto ASCII case-insensitive locale-independent: evitiamo tolower() di
- *    <ctype.h> sia per immunità da UB su char con segno, sia per non dipendere
- *    da LC_CTYPE (es. il noto bug turco su 'I'/'i').
- * 4. Consapevolezza della negazione OpenSSL ('!' e '-'): una stringa di
- *    hardening come "HIGH:!aNULL:!MD5:!RC4" disabilita MD5/RC4 e non deve mai
- *    generare falsi positivi.
+ * - Works on (ptr, len) slices of the file buffer: no AST, regex or malloc.
+ * - Lookahead after the function name is capped at IANUS_DISPATCH_MAX_SCAN
+ *   bytes, so pathological input (thousands of unclosed '(') stays linear.
+ * - Case-insensitive comparison is ASCII-only and locale-independent
+ *   (no tolower(), no surprises with LC_CTYPE such as the Turkish 'I').
+ * - OpenSSL cipher-list negation is honoured: "HIGH:!aNULL:!MD5" disables
+ *   MD5 and must not be reported.
  */
 
 #ifndef IANUS_DISPATCH_H
@@ -23,8 +19,8 @@
 #define IANUS_DISPATCH_MAX_SCAN 1024u
 
 typedef enum {
-    DISPATCH_ALGO_NAME   = 0, /* Argomento = nome singolo algoritmo ("MD5", "ML-KEM-768") */
-    DISPATCH_CIPHER_LIST = 1  /* Argomento = lista separata da ':'/' '/',' con supporto '!'/'-' */
+    DISPATCH_ALGO_NAME   = 0, /* argument is one algorithm name ("MD5", "ML-KEM-768") */
+    DISPATCH_CIPHER_LIST = 1  /* argument is a ':'/','/' ' separated list; '!' and '-' disable */
 } DispatchKind;
 
 typedef struct {
@@ -34,15 +30,15 @@ typedef struct {
 } DispatchApi;
 
 typedef struct {
-    CryptoRule rule;  /* Incorporato per valore: &entry->rule è un puntatore statico valido */
-    int prefixMatch;  /* 1 = accetta prefisso seguito da '-', '_', '/' o fine token */
+    CryptoRule rule;  /* embedded by value so &entry->rule is a stable static pointer */
+    int prefixMatch;  /* 1 = also match as a prefix followed by '-', '_' or '/' */
 } StringCryptoRule;
 
 #define DISPATCH_API(name, kind) { (name), sizeof(name) - 1, (kind) }
 #define STR_RULE(sym, alg, risk, pref, mig) \
     { { (sym), sizeof(sym) - 1, (alg), (risk), 0, (mig) }, (pref) }
 
-/* Funzioni C che risolvono algoritmi crittografici a runtime tramite stringa. */
+/* APIs that resolve a cryptographic algorithm from a string argument. */
 static const DispatchApi dispatchApis[] = {
     /* OpenSSL 3.x / 3.5+ EVP & Provider API */
     DISPATCH_API("EVP_MD_fetch",                 DISPATCH_ALGO_NAME),
@@ -53,7 +49,7 @@ static const DispatchApi dispatchApis[] = {
     DISPATCH_API("EVP_PKEY_Q_keygen",            DISPATCH_ALGO_NAME),
     DISPATCH_API("EVP_Q_digest",                 DISPATCH_ALGO_NAME),
     DISPATCH_API("EVP_Q_mac",                    DISPATCH_ALGO_NAME),
-    /* OpenSSL TLS cipher suites & key-exchange groups (inclusi gruppi ibridi 3.5+) */
+    /* OpenSSL TLS cipher suites and key-exchange groups (incl. 3.5+ hybrids) */
     DISPATCH_API("SSL_CTX_set_cipher_list",      DISPATCH_CIPHER_LIST),
     DISPATCH_API("SSL_set_cipher_list",          DISPATCH_CIPHER_LIST),
     DISPATCH_API("SSL_CTX_set1_groups_list",     DISPATCH_CIPHER_LIST),
@@ -73,13 +69,12 @@ static const DispatchApi dispatchApis[] = {
 };
 
 /*
- * Tabella delle stringhe algoritmo.
- * Ordine significativo: le regole più specifiche ("DES-EDE3", "X25519MLKEM768")
- * precedono i prefissi più generici ("DES", "X25519") così il primo match è
- * sempre il più preciso.
+ * Algorithm names recognised inside string arguments. Order matters: more
+ * specific names ("DES-EDE3", "X25519MLKEM768", "ML-DSA") come before the
+ * generic prefixes they contain ("DES", "X25519", "DSA"), first match wins.
  */
 static const StringCryptoRule stringRules[] = {
-    /* 1. Primitive post-quantum standardizzate NIST (FIPS 203/204/205) e gruppi ibridi TLS 1.3 */
+    /* 1. NIST post-quantum primitives (FIPS 203/204/205) and TLS 1.3 hybrid groups */
     STR_RULE("X25519MLKEM768",    "X25519MLKEM768", RISK_PQC_READY, 0, "Hybrid PQC key exchange (FIPS 203 ML-KEM-768 + X25519)"),
     STR_RULE("SecP256r1MLKEM768", "SecP256r1MLKEM768", RISK_PQC_READY, 0, "Hybrid PQC key exchange (FIPS 203 ML-KEM-768 + P-256)"),
     STR_RULE("SecP384r1MLKEM1024","SecP384r1MLKEM1024", RISK_PQC_READY, 0, "Hybrid PQC key exchange (FIPS 203 ML-KEM-1024 + P-384)"),
@@ -88,7 +83,7 @@ static const StringCryptoRule stringRules[] = {
     STR_RULE("ML-DSA",            "ML-DSA",         RISK_PQC_READY, 1, "Post-quantum signature compliant with NIST FIPS 204"),
     STR_RULE("SLH-DSA",           "SLH-DSA",        RISK_PQC_READY, 1, "Stateless hash-based signature compliant with NIST FIPS 205"),
 
-    /* 2. Primitive classiche compromesse */
+    /* 2. Classically broken primitives */
     STR_RULE("MD5",               "MD5",            RISK_BROKEN_CLASSIC, 1, "Replace MD5 with SHA-256 or SHA3-256"),
     STR_RULE("MD4",               "MD4",            RISK_BROKEN_CLASSIC, 1, "Replace MD4 with SHA-256 or SHA3-256"),
     STR_RULE("SHA1",              "SHA-1",          RISK_BROKEN_CLASSIC, 1, "Replace SHA-1 with SHA-256 or SHA3-256"),
@@ -102,7 +97,7 @@ static const StringCryptoRule stringRules[] = {
     STR_RULE("BLOWFISH",          "Blowfish",       RISK_BROKEN_CLASSIC, 1, "Replace 64-bit block cipher Blowfish with AES-256-GCM"),
     STR_RULE("EXP",               "Export-Cipher",  RISK_BROKEN_CLASSIC, 1, "Remove weakened export-grade cipher suites"),
 
-    /* 3. Scambio chiavi / crittografia asimmetrica esposta ad HNDL */
+    /* 3. Key exchange / public-key encryption exposed to HNDL */
     STR_RULE("RSA",               "RSA",            RISK_HNDL_CRITICAL, 1, "Migrate RSA key transport to hybrid ML-KEM (FIPS 203)"),
     STR_RULE("DH",                "DH",             RISK_HNDL_CRITICAL, 1, "Migrate classic DH to hybrid X25519MLKEM768"),
     STR_RULE("ECDH",              "ECDH",           RISK_HNDL_CRITICAL, 1, "Migrate ECDH to hybrid X25519MLKEM768"),
@@ -112,11 +107,11 @@ static const StringCryptoRule stringRules[] = {
     STR_RULE("P-384",             "ECDH-P384",      RISK_HNDL_CRITICAL, 0, "Upgrade P-384 group to hybrid SecP384r1MLKEM1024"),
     STR_RULE("prime256v1",        "ECDH-P256",      RISK_HNDL_CRITICAL, 0, "Upgrade prime256v1 group to hybrid SecP256r1MLKEM768"),
 
-    /* 4. Firme digitali vulnerabili all'algoritmo di Shor */
+    /* 4. Signatures forgeable with Shor's algorithm */
     STR_RULE("ECDSA",             "ECDSA",          RISK_QUANTUM_SIG, 1, "Plan signature migration to NIST FIPS 204 ML-DSA"),
     STR_RULE("ED25519",           "Ed25519",        RISK_QUANTUM_SIG, 0, "Plan signature migration to NIST FIPS 204 ML-DSA"),
     STR_RULE("ED448",             "Ed448",          RISK_QUANTUM_SIG, 0, "Plan signature migration to NIST FIPS 204 ML-DSA"),
-    STR_RULE("DSA",               "DSA",            RISK_QUANTUM_SIG, 1, "Replace DSA with NIST FIPS 204 ML-DSA"),
+    STR_RULE("DSA",               "DSA",            RISK_BROKEN_CLASSIC, 1, "DSA is withdrawn (FIPS 186-5); migrate to Ed25519 now, ML-DSA long term"),
     { { NULL, 0, NULL, RISK_BROKEN_CLASSIC, 0, NULL }, 0 }
 };
 
@@ -172,7 +167,7 @@ static void evalDispatchLiteral(const char *lit, size_t litLen, DispatchKind kin
         return;
     }
 
-    /* Modalità DISPATCH_CIPHER_LIST: tokenizza su ':', ',', ';', ' '. */
+    /* DISPATCH_CIPHER_LIST: split on ':', ',', ';' and ' '. */
     size_t i = 0;
     while (i < litLen) {
         while (i < litLen && (lit[i] == ':' || lit[i] == ',' ||
@@ -188,8 +183,7 @@ static void evalDispatchLiteral(const char *lit, size_t litLen, DispatchKind kin
         if (tlen == 0) continue;
 
         const char *t = lit + start;
-        /* Prefissi OpenSSL '!' (esclusione permanente) e '-' (rimozione):
-         * disabilitano il cifrario -> saltiamo per evitare falsi positivi. */
+        /* '!' (permanently exclude) and '-' (remove) disable the entry. */
         if (t[0] == '!' || t[0] == '-') continue;
         if (t[0] == '+') {
             t++;
@@ -202,8 +196,9 @@ static void evalDispatchLiteral(const char *lit, size_t litLen, DispatchKind kin
 }
 
 /*
- * Scansiona gli argomenti racchiusi tra '(' e ')' immediatamente dopo una
- * funzione dispatch, senza mutare lo stato del lexer chiamante.
+ * Scans the argument list that follows a dispatch API name and evaluates the
+ * string literals found at any nesting depth. Uses its own cursor, so the
+ * caller's lexer state is untouched.
  */
 static void scanDispatchCallArgs(const char *buf, size_t len, size_t posAfterIdent,
                                  size_t line, size_t col, DispatchKind kind,
@@ -213,7 +208,7 @@ static void scanDispatchCallArgs(const char *buf, size_t len, size_t posAfterIde
                        ? posAfterIdent + IANUS_DISPATCH_MAX_SCAN
                        : len;
 
-    /* Cerca '(' saltando spazi/newline */
+    /* Find the opening '(' */
     while (i < limit && (buf[i] == ' ' || buf[i] == '\t' ||
                          buf[i] == '\r' || buf[i] == '\n')) {
         if (buf[i] == '\n') { line++; col = 1; } else { col++; }
@@ -226,13 +221,13 @@ static void scanDispatchCallArgs(const char *buf, size_t len, size_t posAfterIde
     while (i < limit && parenDepth > 0) {
         char c = buf[i];
 
-        /* Commento // */
+        /* line comment */
         if (c == '/' && i + 1 < limit && buf[i + 1] == '/') {
             i += 2; col += 2;
             while (i < limit && buf[i] != '\n') { i++; col++; }
             continue;
         }
-        /* Commento block */
+        /* block comment */
         if (c == '/' && i + 1 < limit && buf[i + 1] == '*') {
             i += 2; col += 2;
             while (i + 1 < limit && !(buf[i] == '*' && buf[i + 1] == '/')) {
@@ -257,7 +252,7 @@ static void scanDispatchCallArgs(const char *buf, size_t len, size_t posAfterIde
             if (i < limit) { i++; col++; }
             continue;
         }
-        /* String literal "...": valutato solo al livello argomenti diretto */
+        /* string literal: evaluate its content */
         if (c == '"') {
             size_t litLine = line;
             size_t litCol  = col;

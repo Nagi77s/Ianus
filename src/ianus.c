@@ -1,47 +1,20 @@
 /*
- * ============================================================================
- * ianus — Scanner C99 a zero dipendenze per Crittografia Post-Quantum e CBOM
- * ============================================================================
+ * ianus - zero-dependency C99 scanner for classical and quantum-vulnerable
+ * cryptography in C/C++/Objective-C sources and ELF64 / Mach-O binaries.
  *
- * OBIETTIVO DI QUESTA FASE (Fase 1 / v0.1 — Scanner Deterministico):
- *   Analizzare intere codebase C/H ad altissima velocità, senza dipendenze
- *   esterne, per rilevare primitive crittografiche classiche vulnerabili o
- *   obsolete, classificarle per urgenza reale (Broken-Classic, HNDL-Critical,
- *   Quantum-Signature) e produrre un report testuale o JSON (CBOM) pronto
- *   per pipeline CI/CD.
+ * Layout of this file:
+ *   1. Rule table          symbol -> algorithm, risk tier, migration hint
+ *   2. Memory helpers      fail-fast xmalloc / xrealloc / xstrdup
+ *   3. FindingList         growable array of results
+ *   4. Lexer               length-bounded, zero-copy C/C++ tokenizer
+ *   5. Filesystem walk     recursive traversal, binary detection, ignore rules
+ *   6. Output + CLI        text, JSON, CycloneDX CBOM, SARIF
  *
- * OBIETTIVO DELLA PROSSIMA FASE (Fase 2 / v0.2 — Loop Neuro-Simbolico):
- *   Collegare l'output JSON strutturato di questo scanner a un modulo di
- *   migrazione guidato da LLM locale (Ollama) o API: l'IA riscriverà i blocchi
- *   vulnerabili verso OpenSSL 3.5+ EVP / liboqs (ML-KEM, ML-DSA), mentre una
- *   gabbia deterministica (compilatore Clang + AddressSanitizer + test
- *   funzionali) validerà o respingerà ogni patch in loop automatico.
- *
- * PANORAMICA DELLE SEZIONI DEL FILE:
- *   1. Strutture dati e Tabella Regole (Data-Driven + lunghezze a compile-time)
- *      Associa ogni simbolo vulnerabile a livello di rischio e target NIST.
- *   2. Gestione Memoria (xmalloc / xrealloc / xstrdup)
- *      Wrapper fail-fast: in un tool CLI l'esaurimento RAM termina subito.
- *   3. Array Dinamico Risultati (FindingList)
- *      Contenitore contiguo nello Heap con raddoppio geometrico e controllo
- *      di overflow sugli interi.
- *   4. Mini-Lexer C Zero-Copy e Length-Bounded (scanBuffer / matchRule)
- *      Scansiona byte per byte usando (buf, len) senza fidarsi di '\0',
- *      saltando commenti e stringhe e disambiguando simboli corti (MD5/RC4).
- *   5. I/O File e Attraversamento Ricorsivo POSIX (readFile / scanPath)
- *      Lettura sicura anti-TOCTOU con fstat(), cap 64 MiB e protezione da
- *      symlink circolari tramite lstat().
- *   6. Formatter Output (Testo / JSON) e Entry Point CLI (main)
- *      Serializzazione JSON fatta a mano (zero dipendenze) e exit code UNIX
- *      standard (0 = pulito, 1 = rilevamenti, 2 = errore I/O o d'uso).
- *
- * GUARDIE DI COMPILAZIONE (per test e fuzzing senza warning -Wunused-function):
- *   - IANUS_NO_MAIN    : esclude CLI e formatter (usata in tests/test_ianus.c)
- *   - IANUS_LEXER_ONLY : esclude anche l'I/O filesystem (usata nel libFuzzer)
+ * Build guards (used by tests and the fuzz harness):
+ *   IANUS_NO_MAIN     drop the CLI entry point and formatters
+ *   IANUS_LEXER_ONLY  additionally drop all filesystem code
  */
 
-/* Sblocca le API POSIX.1-2008 (opendir, lstat, fstat, fileno) mantenendo il
- * controllo rigoroso dello standard -std=c99 -pedantic su macOS e Linux. */
 #define _POSIX_C_SOURCE 200809L
 
 #include <ctype.h>
@@ -56,26 +29,27 @@
 #include <sys/stat.h>
 #endif
 
-#define IANUS_VERSION   "1.0.0"
+#define IANUS_VERSION   "1.1.0"
 #include "ianus_bin.h"
-#define MAX_FILE_SIZE   (64UL * 1024UL * 1024UL) /* Limite 64 MiB: evita OOM su file enormi */
-#define MAX_DIR_DEPTH   128                      /* Limite ricorsione: protegge lo Stack */
+#define MAX_FILE_SIZE   (64UL * 1024UL * 1024UL) /* skip files larger than 64 MiB */
+#define MAX_DIR_DEPTH   128
 
-/* Exit code convenzione UNIX/CI (come grep): permettono a GitHub Actions di
- * distinguere tra codice pulito, vulnerabilità trovate ed errori di sistema. */
+/* Exit codes follow the grep convention so CI can tell findings from errors. */
 #define EXIT_CLEAN      0
 #define EXIT_FINDINGS   1
 #define EXIT_IO_ERROR   2
 
 /* ============================ 1. Data Structures ============================ */
 
-/* Perché 3 livelli di rischio invece di un semplice HIGH/CRITICAL generico?
- * In PQC la priorità operativa dipende dalla minaccia:
- * - BROKEN_CLASSIC: rotto già oggi con computer classici (fix immediato).
- * - HNDL_CRITICAL : cifratura/scambio chiavi attaccabile con "Harvest Now,
- *                   Decrypt Later" (dati intercettati oggi, decifrati domani).
- * - QUANTUM_SIG   : firme digitali (non soffrono di HNDL retroattivo, migrabili
- *                   dopo la confidenzialità). */
+/*
+ * Risk tiers are ordered by migration urgency:
+ *   BROKEN_CLASSIC  already broken (or deprecated) on classical hardware
+ *   HNDL_CRITICAL   key exchange / encryption: traffic recorded today can be
+ *                   decrypted once a large quantum computer exists
+ *                   ("Harvest Now, Decrypt Later")
+ *   QUANTUM_SIG     signatures: forgeable by Shor, but not retroactively
+ *   PQC_READY       NIST FIPS 203/204/205 primitives or hybrid groups
+ */
 typedef enum {
     RISK_BROKEN_CLASSIC = 0,
     RISK_HNDL_CRITICAL  = 1,
@@ -85,18 +59,26 @@ typedef enum {
 
 typedef struct {
     const char *symbol;
-    size_t symbolLen;        /* Calcolata a compile-time: evita strlen() nel hot-loop */
+    size_t symbolLen;        /* computed at compile time by RULE() */
     const char *algorithm;
     RiskTier risk;
-    int requireCall;         /* 1 = richiede '(' dopo il nome (evita falsi positivi su enum/var) */
+    int requireCall;         /* 1 = only match when followed by '(' */
     const char *migration;
 } CryptoRule;
 
+/* Where a finding came from. Binary findings have no line/column. */
+typedef enum {
+    FINDING_SOURCE        = 0,
+    FINDING_BINARY_IMPORT = 1,  /* undefined symbol: the binary calls it */
+    FINDING_BINARY_EXPORT = 2   /* defined symbol: the binary implements it */
+} FindingKind;
+
 typedef struct {
-    char *file;              /* Copia allocata nello Heap (posseduta da FindingList) */
-    size_t line;             /* 1-based */
-    size_t col;              /* 1-based */
-    const CryptoRule *rule;  /* Punta alla tabella statica: NON va mai liberato con free() */
+    char *file;              /* owned by the list */
+    size_t line;             /* 1-based, 0 for binaries */
+    size_t col;              /* 1-based, 0 for binaries */
+    const CryptoRule *rule;  /* points into a static table, never freed */
+    FindingKind kind;
 } Finding;
 
 typedef struct {
@@ -105,120 +87,172 @@ typedef struct {
     size_t capacity;
 } FindingList;
 
-/* Macro che calcola la lunghezza della stringa letterale a tempo di compilazione
- * con sizeof(sym) - 1, eliminando milioni di chiamate strlen() a runtime. */
 #define RULE(sym, alg, risk, call, mig) \
     { (sym), sizeof(sym) - 1, (alg), (risk), (call), (mig) }
 
-/* Tabella statica data-driven con sentinella finale a NULL:
- * separa completamente i dati dalla logica del lexer e risiede nel segmento
- * dati in sola lettura del binario (zero allocazioni sullo Heap). */
+#define MIG_SHA2      "Migrate to SHA-256/SHA-3 via OpenSSL EVP_Digest*"
+#define MIG_AEAD      "Migrate to AES-256-GCM or ChaCha20-Poly1305 via EVP"
+#define MIG_MLKEM     "Migrate key establishment to hybrid ML-KEM (FIPS 203), e.g. X25519MLKEM768"
+#define MIG_MLDSA     "Plan signature migration to ML-DSA (FIPS 204) or SLH-DSA (FIPS 205)"
+#define MIG_EC_AUDIT  "EC key: audit role; key exchange -> hybrid ML-KEM, signatures -> ML-DSA"
+
 static const CryptoRule rules[] = {
-    /* Primitive classiche già compromesse */
-    RULE("MD5_Init",             "MD5",      RISK_BROKEN_CLASSIC, 0, "Migrate to SHA-256/SHA-3 via OpenSSL EVP_Digest*"),
-    RULE("MD5_Update",           "MD5",      RISK_BROKEN_CLASSIC, 0, "Migrate to SHA-256/SHA-3 via OpenSSL EVP_Digest*"),
-    RULE("MD5_Final",            "MD5",      RISK_BROKEN_CLASSIC, 0, "Migrate to SHA-256/SHA-3 via OpenSSL EVP_Digest*"),
-    RULE("MD5",                  "MD5",      RISK_BROKEN_CLASSIC, 1, "Migrate to SHA-256/SHA-3 via OpenSSL EVP_Digest*"),
-    RULE("EVP_md5",              "MD5",      RISK_BROKEN_CLASSIC, 0, "Replace EVP_md5() with EVP_sha256() or EVP_sha3_256()"),
-    RULE("SHA1_Init",            "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Migrate to SHA-256/SHA-3 via OpenSSL EVP_Digest*"),
-    RULE("SHA1_Update",          "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Migrate to SHA-256/SHA-3 via OpenSSL EVP_Digest*"),
-    RULE("SHA1_Final",           "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Migrate to SHA-256/SHA-3 via OpenSSL EVP_Digest*"),
-    RULE("SHA1",                 "SHA-1",    RISK_BROKEN_CLASSIC, 1, "Migrate to SHA-256/SHA-3 via OpenSSL EVP_Digest*"),
-    RULE("CC_MD5",               "MD5",      RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256 or CryptoKit SHA256"),
-    RULE("CC_MD5_Init",          "MD5",      RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256_Init or CryptoKit SHA256"),
-    RULE("CC_SHA1",              "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256 or CryptoKit SHA256"),
-    /* mbedTLS (embedded / IoT) */
-    RULE("mbedtls_md5_init",            "MD5",           RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_sha256_* or PSA Crypto PSA_ALG_SHA_256"),
-    RULE("mbedtls_md5_starts",          "MD5",           RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_sha256_* or PSA Crypto PSA_ALG_SHA_256"),
-    RULE("mbedtls_md5",                 "MD5",           RISK_BROKEN_CLASSIC, 1, "Migrate to mbedtls_sha256_* or PSA Crypto PSA_ALG_SHA_256"),
-    RULE("mbedtls_sha1_init",           "SHA-1",         RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_sha256_* or PSA Crypto PSA_ALG_SHA_256"),
-    RULE("mbedtls_sha1_starts",         "SHA-1",         RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_sha256_* or PSA Crypto PSA_ALG_SHA_256"),
-    RULE("mbedtls_sha1",                "SHA-1",         RISK_BROKEN_CLASSIC, 1, "Migrate to mbedtls_sha256_* or PSA Crypto PSA_ALG_SHA_256"),
-    RULE("mbedtls_des_init",            "DES",           RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_gcm_* (AES-256-GCM) or PSA Crypto"),
-    RULE("mbedtls_des3_crypt_ecb",      "3DES",          RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_gcm_* (AES-256-GCM) or PSA Crypto"),
-    RULE("mbedtls_des3_crypt_cbc",      "3DES",          RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_gcm_* (AES-256-GCM) or PSA Crypto"),
-    RULE("mbedtls_arc4_setup",          "RC4",           RISK_BROKEN_CLASSIC, 0, "Replace ARC4 with AES-256-GCM or ChaCha20-Poly1305"),
-    RULE("mbedtls_rsa_init",            "RSA",           RISK_HNDL_CRITICAL,  0, "Migrate RSA key transport to hybrid ML-KEM (FIPS 203)"),
-    RULE("mbedtls_rsa_pkcs1_encrypt",   "RSA",           RISK_HNDL_CRITICAL,  0, "Migrate RSA key transport to hybrid ML-KEM (FIPS 203)"),
-    RULE("mbedtls_ecdh_gen_public",     "ECDH",          RISK_HNDL_CRITICAL,  0, "Migrate ECDH key exchange to hybrid ML-KEM (FIPS 203)"),
-    RULE("mbedtls_ecdh_compute_shared", "ECDH",          RISK_HNDL_CRITICAL,  0, "Migrate ECDH key exchange to hybrid ML-KEM (FIPS 203)"),
-    RULE("mbedtls_dhm_make_public",     "DH",            RISK_HNDL_CRITICAL,  0, "Migrate DH key exchange to hybrid ML-KEM (FIPS 203)"),
-    RULE("mbedtls_ecdsa_sign",          "ECDSA",         RISK_QUANTUM_SIG,    0, "Plan signature migration to NIST FIPS 204 ML-DSA"),
-    RULE("mbedtls_ecdsa_write_signature","ECDSA",        RISK_QUANTUM_SIG,    0, "Plan signature migration to NIST FIPS 204 ML-DSA"),
-
-    /* libsodium (classically strong X25519/Ed25519, exposed to HNDL / Shor) */
-    RULE("crypto_box_keypair",          "X25519",        RISK_HNDL_CRITICAL,  0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
-    RULE("crypto_box_easy",             "X25519",        RISK_HNDL_CRITICAL,  0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
-    RULE("crypto_box_seal",             "X25519",        RISK_HNDL_CRITICAL,  0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
-    RULE("crypto_scalarmult",           "X25519",        RISK_HNDL_CRITICAL,  0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
-    RULE("crypto_kx_keypair",           "X25519",        RISK_HNDL_CRITICAL,  0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
-    RULE("crypto_sign_keypair",         "Ed25519",       RISK_QUANTUM_SIG,    0, "Classically strong Ed25519, but vulnerable to Shor's algorithm; plan ML-DSA migration"),
-    RULE("crypto_sign_detached",        "Ed25519",       RISK_QUANTUM_SIG,    0, "Classically strong Ed25519, but vulnerable to Shor's algorithm; plan ML-DSA migration"),
-    RULE("crypto_sign",                 "Ed25519",       RISK_QUANTUM_SIG,    1, "Classically strong Ed25519, but vulnerable to Shor's algorithm; plan ML-DSA migration"),
-
-    /* wolfSSL / wolfCrypt & liboqs (incluso PQC nativo) */
-    RULE("wc_InitMd5",                  "MD5",           RISK_BROKEN_CLASSIC, 0, "Migrate to wc_InitSha256 / wc_InitSha3_256"),
-    RULE("wc_InitSha",                  "SHA-1",         RISK_BROKEN_CLASSIC, 0, "Migrate to wc_InitSha256 / wc_InitSha3_256"),
-    RULE("wc_RsaPublicEncrypt",         "RSA",           RISK_HNDL_CRITICAL,  0, "Migrate RSA encryption to hybrid ML-KEM (wolfSSL ML-KEM)"),
-    RULE("wc_ecc_sign_hash",            "ECDSA",         RISK_QUANTUM_SIG,    0, "Plan signature migration to wolfSSL ML-DSA (FIPS 204)"),
-    RULE("wc_ed25519_sign_msg",         "Ed25519",       RISK_QUANTUM_SIG,    0, "Plan signature migration to wolfSSL ML-DSA (FIPS 204)"),
-    RULE("wc_MlKemKey_Init",            "ML-KEM",        RISK_PQC_READY,      0, "Post-quantum KEM compliant with NIST FIPS 203"),
-    RULE("wc_MlKemKey_Encapsulate",     "ML-KEM",        RISK_PQC_READY,      0, "Post-quantum KEM compliant with NIST FIPS 203"),
-    RULE("wc_dilithium_sign_msg",       "ML-DSA",        RISK_PQC_READY,      0, "Post-quantum signature compliant with NIST FIPS 204"),
-    RULE("OQS_KEM_encaps",              "ML-KEM",        RISK_PQC_READY,      0, "Post-quantum KEM via liboqs (verify NIST FIPS 203 parameter set)"),
-    RULE("OQS_SIG_sign",                "ML-DSA/SLH-DSA",RISK_PQC_READY,      0, "Post-quantum signature via liboqs (verify FIPS 204/205 parameter set)"),
-
-    RULE("CC_SHA1_Init",         "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256_Init or CryptoKit SHA256"),
-    RULE("EVP_sha1",             "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Replace EVP_sha1() with EVP_sha256() or EVP_sha3_256()"),
+    /* --- OpenSSL: legacy low-level APIs ---------------------------------- */
+    RULE("MD4_Init",             "MD4",      RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("MD5_Init",             "MD5",      RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("MD5_Update",           "MD5",      RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("MD5_Final",            "MD5",      RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("MD5",                  "MD5",      RISK_BROKEN_CLASSIC, 1, MIG_SHA2),
+    RULE("SHA1_Init",            "SHA-1",    RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("SHA1_Update",          "SHA-1",    RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("SHA1_Final",           "SHA-1",    RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("SHA1",                 "SHA-1",    RISK_BROKEN_CLASSIC, 1, MIG_SHA2),
     RULE("DES_set_key",          "DES",      RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM via EVP_aes_256_gcm()"),
     RULE("DES_ecb_encrypt",      "DES",      RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM via EVP_aes_256_gcm()"),
     RULE("DES_cbc_encrypt",      "DES",      RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM via EVP_aes_256_gcm()"),
     RULE("DES_ede3_cbc_encrypt", "3DES",     RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM via EVP_aes_256_gcm()"),
-    RULE("EVP_des_cbc",          "DES",      RISK_BROKEN_CLASSIC, 0, "Replace with EVP_aes_256_gcm()"),
-    RULE("EVP_des_ede3_cbc",     "3DES",     RISK_BROKEN_CLASSIC, 0, "Replace with EVP_aes_256_gcm()"),
-    RULE("RC4_set_key",          "RC4",      RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM or ChaCha20-Poly1305 via EVP"),
-    RULE("RC4",                  "RC4",      RISK_BROKEN_CLASSIC, 1, "Migrate to AES-256-GCM or ChaCha20-Poly1305 via EVP"),
-    RULE("EVP_rc4",              "RC4",      RISK_BROKEN_CLASSIC, 0, "Replace with EVP_chacha20_poly1305() or EVP_aes_256_gcm()"),
-    RULE("DSA_generate_key",     "DSA",      RISK_BROKEN_CLASSIC, 0, "Deprecated; migrate to EVP_DigestSign* (Ed25519 / ML-DSA)"),
-    RULE("DSA_sign",             "DSA",      RISK_BROKEN_CLASSIC, 0, "Deprecated; migrate to EVP_DigestSign* (Ed25519 / ML-DSA)"),
-    RULE("DSA_verify",           "DSA",      RISK_BROKEN_CLASSIC, 0, "Deprecated; migrate to EVP_DigestVerify* (Ed25519 / ML-DSA)"),
+    RULE("RC4_set_key",          "RC4",      RISK_BROKEN_CLASSIC, 0, MIG_AEAD),
+    RULE("RC4",                  "RC4",      RISK_BROKEN_CLASSIC, 1, MIG_AEAD),
+    RULE("BF_set_key",           "Blowfish", RISK_BROKEN_CLASSIC, 0, "Replace 64-bit block cipher Blowfish with AES-256-GCM"),
+    RULE("DSA_generate_key",     "DSA",      RISK_BROKEN_CLASSIC, 0, "DSA is withdrawn (FIPS 186-5); migrate to Ed25519 now, ML-DSA long term"),
+    RULE("DSA_sign",             "DSA",      RISK_BROKEN_CLASSIC, 0, "DSA is withdrawn (FIPS 186-5); migrate to Ed25519 now, ML-DSA long term"),
+    RULE("DSA_verify",           "DSA",      RISK_BROKEN_CLASSIC, 0, "DSA is withdrawn (FIPS 186-5); migrate to Ed25519 now, ML-DSA long term"),
 
-    /* Scambio chiavi e confidenzialità: priorità HNDL */
-    RULE("RSA_new",                  "RSA",  RISK_HNDL_CRITICAL, 0, "Migrate to OpenSSL 3.5+ EVP hybrid KEM (X25519MLKEM768)"),
-    RULE("RSA_generate_key",         "RSA",  RISK_HNDL_CRITICAL, 0, "Migrate to OpenSSL 3.5+ EVP_PKEY* / FIPS 203 ML-KEM"),
-    RULE("RSA_generate_key_ex",      "RSA",  RISK_HNDL_CRITICAL, 0, "Migrate to OpenSSL 3.5+ EVP_PKEY* / FIPS 203 ML-KEM"),
+    RULE("RSA_new",                  "RSA",  RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
+    RULE("RSA_generate_key",         "RSA",  RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
+    RULE("RSA_generate_key_ex",      "RSA",  RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
     RULE("RSA_public_encrypt",       "RSA",  RISK_HNDL_CRITICAL, 0, "Replace RSA encryption with hybrid ML-KEM + AES-256-GCM"),
     RULE("RSA_private_decrypt",      "RSA",  RISK_HNDL_CRITICAL, 0, "Replace RSA decryption with hybrid ML-KEM + AES-256-GCM"),
-    RULE("DH_new",                   "DH",   RISK_HNDL_CRITICAL, 0, "Migrate key exchange to OpenSSL 3.5+ hybrid ML-KEM"),
-    RULE("DH_generate_key",          "DH",   RISK_HNDL_CRITICAL, 0, "Migrate key exchange to OpenSSL 3.5+ hybrid ML-KEM"),
-    RULE("DH_compute_key",           "DH",   RISK_HNDL_CRITICAL, 0, "Migrate key exchange to OpenSSL 3.5+ hybrid ML-KEM"),
-    RULE("ECDH_compute_key",         "ECDH", RISK_HNDL_CRITICAL, 0, "Migrate to OpenSSL 3.5+ hybrid X25519MLKEM768 via EVP"),
-    RULE("EC_KEY_new",               "ECC",  RISK_HNDL_CRITICAL, 0, "Audit role; migrate key exchange to hybrid ML-KEM via EVP"),
-    RULE("EC_KEY_new_by_curve_name", "ECC",  RISK_HNDL_CRITICAL, 0, "Audit role; migrate key exchange to hybrid ML-KEM via EVP"),
-    RULE("EC_KEY_generate_key",      "ECC",  RISK_HNDL_CRITICAL, 0, "Audit role; migrate key exchange to hybrid ML-KEM via EVP"),
+    RULE("DH_new",                   "DH",   RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
+    RULE("DH_generate_key",          "DH",   RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
+    RULE("DH_compute_key",           "DH",   RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
+    RULE("ECDH_compute_key",         "ECDH", RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
+    RULE("EC_KEY_new",               "ECC",  RISK_HNDL_CRITICAL, 0, MIG_EC_AUDIT),
+    RULE("EC_KEY_new_by_curve_name", "ECC",  RISK_HNDL_CRITICAL, 0, MIG_EC_AUDIT),
+    RULE("EC_KEY_generate_key",      "ECC",  RISK_HNDL_CRITICAL, 0, MIG_EC_AUDIT),
 
-    /* Firme vulnerabili a Shor (non soggette a HNDL retroattivo) */
-    RULE("RSA_sign",         "RSA-SIG", RISK_QUANTUM_SIG, 0, "Migrate to EVP_DigestSign* targeting FIPS 204 ML-DSA"),
-    RULE("RSA_verify",       "RSA-SIG", RISK_QUANTUM_SIG, 0, "Migrate to EVP_DigestVerify* targeting FIPS 204 ML-DSA"),
-    RULE("ECDSA_sign",       "ECDSA",   RISK_QUANTUM_SIG, 0, "Migrate to EVP_DigestSign* targeting FIPS 204 ML-DSA"),
-    RULE("ECDSA_verify",     "ECDSA",   RISK_QUANTUM_SIG, 0, "Migrate to EVP_DigestVerify* targeting FIPS 204 ML-DSA"),
-    RULE("ECDSA_do_sign",    "ECDSA",   RISK_QUANTUM_SIG, 0, "Migrate to EVP_DigestSign* targeting FIPS 204 ML-DSA"),
-    RULE("ECDSA_do_verify",  "ECDSA",   RISK_QUANTUM_SIG, 0, "Migrate to EVP_DigestVerify* targeting FIPS 204 ML-DSA"),
+    RULE("RSA_sign",         "RSA-SIG", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("RSA_verify",       "RSA-SIG", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("ECDSA_sign",       "ECDSA",   RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("ECDSA_verify",     "ECDSA",   RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("ECDSA_do_sign",    "ECDSA",   RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("ECDSA_do_verify",  "ECDSA",   RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+
+    /* --- RFC 1321 / BSD libmd style APIs (bundled in many projects) ------ */
+    RULE("MD5Init",              "MD5",      RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("MD5Update",            "MD5",      RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("MD5Final",             "MD5",      RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("SHA1Init",             "SHA-1",    RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("SHA1Update",           "SHA-1",    RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("SHA1Final",            "SHA-1",    RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+
+    /* --- OpenSSL 1.1 / 3.x EVP layer --------------------------------------
+     * EVP_PKEY_* key-type IDs are how OpenSSL 3 code usually selects an
+     * asymmetric algorithm (EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, NULL)), so the
+     * constant itself is the reliable signal. */
+    RULE("EVP_md4",              "MD4",      RISK_BROKEN_CLASSIC, 0, "Replace EVP_md4() with EVP_sha256() or EVP_sha3_256()"),
+    RULE("EVP_md5",              "MD5",      RISK_BROKEN_CLASSIC, 0, "Replace EVP_md5() with EVP_sha256() or EVP_sha3_256()"),
+    RULE("EVP_md5_sha1",         "MD5",      RISK_BROKEN_CLASSIC, 0, "Legacy TLS 1.0/1.1 digest; require TLS 1.2+ with SHA-256"),
+    RULE("EVP_sha1",             "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Replace EVP_sha1() with EVP_sha256() or EVP_sha3_256()"),
+    RULE("EVP_des_ecb",          "DES",      RISK_BROKEN_CLASSIC, 0, "Replace with EVP_aes_256_gcm()"),
+    RULE("EVP_des_cbc",          "DES",      RISK_BROKEN_CLASSIC, 0, "Replace with EVP_aes_256_gcm()"),
+    RULE("EVP_des_ede3",         "3DES",     RISK_BROKEN_CLASSIC, 0, "Replace with EVP_aes_256_gcm()"),
+    RULE("EVP_des_ede3_cbc",     "3DES",     RISK_BROKEN_CLASSIC, 0, "Replace with EVP_aes_256_gcm()"),
+    RULE("EVP_rc4",              "RC4",      RISK_BROKEN_CLASSIC, 0, "Replace with EVP_chacha20_poly1305() or EVP_aes_256_gcm()"),
+    RULE("EVP_bf_cbc",           "Blowfish", RISK_BROKEN_CLASSIC, 0, "Replace 64-bit block cipher Blowfish with EVP_aes_256_gcm()"),
+    RULE("EVP_PKEY_DSA",         "DSA",      RISK_BROKEN_CLASSIC, 0, "DSA is withdrawn (FIPS 186-5); migrate to Ed25519 now, ML-DSA long term"),
+
+    RULE("EVP_PKEY_RSA",         "RSA",      RISK_HNDL_CRITICAL,  0, "RSA key: audit role; encryption -> hybrid ML-KEM, signatures -> ML-DSA"),
+    RULE("EVP_RSA_gen",          "RSA",      RISK_HNDL_CRITICAL,  0, "RSA key: audit role; encryption -> hybrid ML-KEM, signatures -> ML-DSA"),
+    RULE("EVP_PKEY_DH",          "DH",       RISK_HNDL_CRITICAL,  0, MIG_MLKEM),
+    RULE("EVP_PKEY_DHX",         "DH",       RISK_HNDL_CRITICAL,  0, MIG_MLKEM),
+    RULE("EVP_PKEY_EC",          "ECC",      RISK_HNDL_CRITICAL,  0, MIG_EC_AUDIT),
+    RULE("EVP_EC_gen",           "ECC",      RISK_HNDL_CRITICAL,  0, MIG_EC_AUDIT),
+    RULE("EVP_PKEY_X25519",      "X25519",   RISK_HNDL_CRITICAL,  0, "Upgrade standalone X25519 to hybrid X25519MLKEM768"),
+    RULE("EVP_PKEY_X448",        "X448",     RISK_HNDL_CRITICAL,  0, "Plan hybrid ML-KEM-1024 migration for X448 key exchange"),
+    RULE("EVP_PKEY_RSA_PSS",     "RSA-SIG",  RISK_QUANTUM_SIG,    0, MIG_MLDSA),
+    RULE("EVP_PKEY_ED25519",     "Ed25519",  RISK_QUANTUM_SIG,    0, MIG_MLDSA),
+    RULE("EVP_PKEY_ED448",       "Ed448",    RISK_QUANTUM_SIG,    0, MIG_MLDSA),
+
+    /* --- Apple CommonCrypto ---------------------------------------------- */
+    RULE("CC_MD5",               "MD5",      RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256 or CryptoKit SHA256"),
+    RULE("CC_MD5_Init",          "MD5",      RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256_Init or CryptoKit SHA256"),
+    RULE("CC_SHA1",              "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256 or CryptoKit SHA256"),
+    RULE("CC_SHA1_Init",         "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256_Init or CryptoKit SHA256"),
+    RULE("kCCAlgorithmDES",      "DES",      RISK_BROKEN_CLASSIC, 0, "Use kCCAlgorithmAES with GCM via CryptoKit"),
+    RULE("kCCAlgorithm3DES",     "3DES",     RISK_BROKEN_CLASSIC, 0, "Use kCCAlgorithmAES with GCM via CryptoKit"),
+    RULE("kCCAlgorithmRC4",      "RC4",      RISK_BROKEN_CLASSIC, 0, "Use kCCAlgorithmAES with GCM via CryptoKit"),
+
+    /* --- mbedTLS (legacy API and PSA Crypto) ----------------------------- */
+    RULE("mbedtls_md5_init",            "MD5",   RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_sha256_* or PSA_ALG_SHA_256"),
+    RULE("mbedtls_md5_starts",          "MD5",   RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_sha256_* or PSA_ALG_SHA_256"),
+    RULE("mbedtls_md5",                 "MD5",   RISK_BROKEN_CLASSIC, 1, "Migrate to mbedtls_sha256_* or PSA_ALG_SHA_256"),
+    RULE("mbedtls_sha1_init",           "SHA-1", RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_sha256_* or PSA_ALG_SHA_256"),
+    RULE("mbedtls_sha1_starts",         "SHA-1", RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_sha256_* or PSA_ALG_SHA_256"),
+    RULE("mbedtls_sha1",                "SHA-1", RISK_BROKEN_CLASSIC, 1, "Migrate to mbedtls_sha256_* or PSA_ALG_SHA_256"),
+    RULE("mbedtls_des_init",            "DES",   RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_gcm_* (AES-256-GCM) or PSA Crypto"),
+    RULE("mbedtls_des3_crypt_ecb",      "3DES",  RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_gcm_* (AES-256-GCM) or PSA Crypto"),
+    RULE("mbedtls_des3_crypt_cbc",      "3DES",  RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_gcm_* (AES-256-GCM) or PSA Crypto"),
+    RULE("mbedtls_arc4_setup",          "RC4",   RISK_BROKEN_CLASSIC, 0, "Replace ARC4 with AES-256-GCM or ChaCha20-Poly1305"),
+    RULE("PSA_ALG_MD5",                 "MD5",   RISK_BROKEN_CLASSIC, 0, "Use PSA_ALG_SHA_256"),
+    RULE("PSA_ALG_SHA_1",               "SHA-1", RISK_BROKEN_CLASSIC, 0, "Use PSA_ALG_SHA_256"),
+    RULE("mbedtls_rsa_init",            "RSA",   RISK_HNDL_CRITICAL,  0, MIG_MLKEM),
+    RULE("mbedtls_rsa_pkcs1_encrypt",   "RSA",   RISK_HNDL_CRITICAL,  0, MIG_MLKEM),
+    RULE("mbedtls_ecdh_gen_public",     "ECDH",  RISK_HNDL_CRITICAL,  0, MIG_MLKEM),
+    RULE("mbedtls_ecdh_compute_shared", "ECDH",  RISK_HNDL_CRITICAL,  0, MIG_MLKEM),
+    RULE("mbedtls_dhm_make_public",     "DH",    RISK_HNDL_CRITICAL,  0, MIG_MLKEM),
+    RULE("PSA_ALG_RSA_OAEP",            "RSA",   RISK_HNDL_CRITICAL,  0, MIG_MLKEM),
+    RULE("PSA_ALG_RSA_PKCS1V15_CRYPT",  "RSA",   RISK_HNDL_CRITICAL,  0, MIG_MLKEM),
+    RULE("PSA_ALG_ECDH",                "ECDH",  RISK_HNDL_CRITICAL,  0, MIG_MLKEM),
+    RULE("PSA_ALG_FFDH",                "DH",    RISK_HNDL_CRITICAL,  0, MIG_MLKEM),
+    RULE("mbedtls_ecdsa_sign",          "ECDSA", RISK_QUANTUM_SIG,    0, MIG_MLDSA),
+    RULE("mbedtls_ecdsa_write_signature","ECDSA",RISK_QUANTUM_SIG,    0, MIG_MLDSA),
+    RULE("PSA_ALG_ECDSA",               "ECDSA", RISK_QUANTUM_SIG,    0, MIG_MLDSA),
+    RULE("PSA_ALG_RSA_PSS",             "RSA-SIG",RISK_QUANTUM_SIG,   0, MIG_MLDSA),
+
+    /* --- libsodium -------------------------------------------------------- */
+    RULE("crypto_box_keypair",   "X25519",  RISK_HNDL_CRITICAL, 0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
+    RULE("crypto_box_easy",      "X25519",  RISK_HNDL_CRITICAL, 0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
+    RULE("crypto_box_seal",      "X25519",  RISK_HNDL_CRITICAL, 0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
+    RULE("crypto_scalarmult",    "X25519",  RISK_HNDL_CRITICAL, 0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
+    RULE("crypto_kx_keypair",    "X25519",  RISK_HNDL_CRITICAL, 0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
+    RULE("crypto_sign_keypair",  "Ed25519", RISK_QUANTUM_SIG,   0, "Classically strong Ed25519, but forgeable with Shor; plan ML-DSA migration"),
+    RULE("crypto_sign_detached", "Ed25519", RISK_QUANTUM_SIG,   0, "Classically strong Ed25519, but forgeable with Shor; plan ML-DSA migration"),
+    RULE("crypto_sign",          "Ed25519", RISK_QUANTUM_SIG,   1, "Classically strong Ed25519, but forgeable with Shor; plan ML-DSA migration"),
+
+    /* --- wolfSSL / wolfCrypt --------------------------------------------- */
+    RULE("wc_InitMd5",              "MD5",     RISK_BROKEN_CLASSIC, 0, "Migrate to wc_InitSha256 / wc_InitSha3_256"),
+    RULE("wc_InitSha",              "SHA-1",   RISK_BROKEN_CLASSIC, 0, "Migrate to wc_InitSha256 / wc_InitSha3_256"),
+    RULE("wc_RsaPublicEncrypt",     "RSA",     RISK_HNDL_CRITICAL,  0, "Migrate RSA encryption to hybrid ML-KEM (wolfSSL ML-KEM)"),
+    RULE("wc_ecc_shared_secret",    "ECDH",    RISK_HNDL_CRITICAL,  0, MIG_MLKEM),
+    RULE("wc_ecc_sign_hash",        "ECDSA",   RISK_QUANTUM_SIG,    0, "Plan signature migration to wolfSSL ML-DSA (FIPS 204)"),
+    RULE("wc_ed25519_sign_msg",     "Ed25519", RISK_QUANTUM_SIG,    0, "Plan signature migration to wolfSSL ML-DSA (FIPS 204)"),
+    RULE("wc_MlKemKey_Init",        "ML-KEM",  RISK_PQC_READY,      0, "Post-quantum KEM (NIST FIPS 203)"),
+    RULE("wc_MlKemKey_Encapsulate", "ML-KEM",  RISK_PQC_READY,      0, "Post-quantum KEM (NIST FIPS 203)"),
+    RULE("wc_dilithium_sign_msg",   "ML-DSA",  RISK_PQC_READY,      0, "Post-quantum signature (NIST FIPS 204)"),
+
+    /* --- SUPERCOP / NaCl naming (OpenSSH, embedded stacks) -------------- */
+    RULE("crypto_sign_ed25519",            "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("crypto_sign_ed25519_keypair",    "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("crypto_kem_mlkem768_keypair",    "ML-KEM",  RISK_PQC_READY,   0, "Post-quantum KEM (NIST FIPS 203, ML-KEM-768)"),
+    RULE("crypto_kem_mlkem768_enc",        "ML-KEM",  RISK_PQC_READY,   0, "Post-quantum KEM (NIST FIPS 203, ML-KEM-768)"),
+    RULE("crypto_kem_mlkem768_dec",        "ML-KEM",  RISK_PQC_READY,   0, "Post-quantum KEM (NIST FIPS 203, ML-KEM-768)"),
+
+    /* --- liboqs ----------------------------------------------------------- */
+    RULE("OQS_KEM_encaps",  "ML-KEM",         RISK_PQC_READY, 0, "Post-quantum KEM via liboqs (verify FIPS 203 parameter set)"),
+    RULE("OQS_SIG_sign",    "ML-DSA/SLH-DSA", RISK_PQC_READY, 0, "Post-quantum signature via liboqs (verify FIPS 204/205 parameter set)"),
 
     {NULL, 0, NULL, RISK_BROKEN_CLASSIC, 0, NULL}
 };
 
-/* Prototipi con linkage esterno: richiamabili da unit test e libFuzzer. */
+/* External linkage so unit tests and the fuzz harness can call them. */
 void findingListInit(FindingList *list);
 void findingListFree(FindingList *list);
 void scanBuffer(const char *buf, size_t len, const char *filename, FindingList *out);
 
 /* ========================= 2. Memory & Utilities ============================ */
 
-/* Perché wrapper fail-fast invece di propagare NULL ovunque?
- * In uno scanner CLI, se il sistema esaurisce la RAM non esiste alcun recupero
- * sensato: terminare subito mantiene pulite le funzioni core ed evita dereferenze
- * NULL accidentali. */
+/* A CLI scanner has no meaningful way to recover from OOM: exit immediately. */
 static void *xmalloc(size_t size) {
     void *ptr = malloc(size);
     if (ptr == NULL) {
@@ -237,9 +271,7 @@ static void *xrealloc(void *ptr, size_t size) {
     return newPtr;
 }
 
-/* Implementiamo xstrdup a mano (usando memcpy perché conosciamo già len)
- * così non dipendiamo da estensioni non-C99 e gestiamo l'OOM in un punto solo. */
-static char *xstrdup(const char *s) {
+static char *xstrdup(const char *s) {   /* strdup() is not C99 */
     size_t len = strlen(s);
     char *copy = xmalloc(len + 1);
     memcpy(copy, s, len + 1);
@@ -248,9 +280,6 @@ static char *xstrdup(const char *s) {
 
 /* ============================ 3. Finding List =============================== */
 
-/* Perché un array dinamico contiguo invece di una linked list?
- * 1) Località di cache: tutti i Finding stanno adiacenti in RAM.
- * 2) Meno frammentazione e un solo free() sul contenitore finale. */
 void findingListInit(FindingList *list) {
     list->items = NULL;
     list->count = 0;
@@ -258,8 +287,6 @@ void findingListInit(FindingList *list) {
 }
 
 void findingListFree(FindingList *list) {
-    /* Liberiamo prima le stringhe interne possedute da ogni item, poi l'array.
-     * Azzerare i campi alla fine elimina rischi di dangling pointer / double free. */
     for (size_t i = 0; i < list->count; i++) {
         free(list->items[i].file);
     }
@@ -269,11 +296,8 @@ void findingListFree(FindingList *list) {
     list->capacity = 0;
 }
 
-static void findingListPush(FindingList *list, const char *file,
-                            size_t line, size_t col, const CryptoRule *rule) {
-    /* Raddoppio geometrico (32 -> 64 -> 128...): garantisce inserimento O(1)
-     * ammortizzato invece di O(N^2). Verifichiamo esplicitamente che il prodotto
-     * newCap * sizeof(Finding) non vada in integer overflow prima di realloc(). */
+static void findingListPushKind(FindingList *list, const char *file, size_t line,
+                                size_t col, const CryptoRule *rule, FindingKind kind) {
     if (list->count == list->capacity) {
         size_t newCap = (list->capacity == 0) ? 32 : list->capacity * 2;
         if (newCap < list->capacity || newCap > SIZE_MAX / sizeof(Finding)) {
@@ -289,14 +313,16 @@ static void findingListPush(FindingList *list, const char *file,
     f->line = line;
     f->col = col;
     f->rule = rule;
+    f->kind = kind;
+}
+
+static void findingListPush(FindingList *list, const char *file,
+                            size_t line, size_t col, const CryptoRule *rule) {
+    findingListPushKind(list, file, line, col, rule, FINDING_SOURCE);
 }
 
 /* ========================== 4. Zero-Copy C Lexer ============================ */
 
-/* Perché (tok, tokLen) + memcmp invece di copiare il token e usare strcmp?
- * Zero-copy: non esegue alcuna malloc durante la scansione e confronta prima
- * due interi (tokLen == symbolLen), chiamando memcmp solo quando le lunghezze
- * coincidono davvero. */
 static const CryptoRule *matchRule(const char *tok, size_t tokLen) {
     for (size_t i = 0; rules[i].symbol != NULL; i++) {
         if (tokLen == rules[i].symbolLen &&
@@ -307,11 +333,10 @@ static const CryptoRule *matchRule(const char *tok, size_t tokLen) {
     return NULL;
 }
 
-/* Lookahead leggero per simboli ambigui (es. MD5, SHA1, RC4): verifica se il
- * primo carattere non-whitespace dopo il simbolo è '(', distinguendo una vera
- * chiamata di funzione da un valore di enum o una variabile locale. */
 #include "ianus_dispatch.h"
 
+/* Short symbols such as MD5 or RC4 are also common enum values; only count
+ * them when the next non-blank character is '('. */
 static int isFollowedByParen(const char *buf, size_t len, size_t pos) {
     while (pos < len && (buf[pos] == ' '  || buf[pos] == '\t' ||
                          buf[pos] == '\r' || buf[pos] == '\n')) {
@@ -320,19 +345,63 @@ static int isFollowedByParen(const char *buf, size_t len, size_t pos) {
     return (pos < len && buf[pos] == '(');
 }
 
-/* Perché un lexer length-bounded (buf, len) invece di scansionare fino a '\0'
- * o usare strstr()/regex?
- * 1) Sopravvive a byte NUL ('\0') incorporati in file binari o input del fuzzer.
- * 2) Salta commenti e literal C eliminando i falsi positivi di grep/strstr.
- * 3) È O(N) lineare senza backtracking (immune a ReDoS delle regex). */
+static int isIdentChar(unsigned char c) {
+    return isalnum(c) || c == '_';
+}
+
+/* C++11 raw string prefixes: R, LR, uR, UR, u8R. */
+static int isRawStringPrefix(const char *tok, size_t len) {
+    switch (len) {
+    case 1: return tok[0] == 'R';
+    case 2: return tok[1] == 'R' && (tok[0] == 'L' || tok[0] == 'u' || tok[0] == 'U');
+    case 3: return tok[0] == 'u' && tok[1] == '8' && tok[2] == 'R';
+    default: return 0;
+    }
+}
+
+/*
+ * Skips a raw string literal R"delim( ... )delim" starting at the opening
+ * quote. Returns the index just past the literal, or 0 if the text at `i`
+ * is not a well-formed raw string opener (caller then lexes it normally).
+ */
+static size_t skipRawString(const char *buf, size_t len, size_t i,
+                            size_t *line, size_t *lineStart) {
+    size_t d = i + 1;
+    size_t delimStart = d;
+    while (d < len && d - delimStart <= 16 && buf[d] != '(' &&
+           buf[d] != ' ' && buf[d] != ')' && buf[d] != '\\' && buf[d] != '\n') {
+        d++;
+    }
+    if (d >= len || buf[d] != '(' || d - delimStart > 16) return 0;
+    size_t delimLen = d - delimStart;
+
+    size_t j = d + 1;
+    while (j < len) {
+        if (buf[j] == '\n') {
+            (*line)++;
+            *lineStart = j + 1;
+        } else if (buf[j] == ')' && j + 1 + delimLen < len &&
+                   memcmp(buf + j + 1, buf + delimStart, delimLen) == 0 &&
+                   buf[j + 1 + delimLen] == '"') {
+            return j + 2 + delimLen;
+        }
+        j++;
+    }
+    return len;
+}
+
+/*
+ * Length-bounded, zero-copy lexer. It never relies on a NUL terminator, skips
+ * comments, string/char literals (including C++ raw strings), pp-numbers
+ * (so C++14 digit separators like 1'000 are not read as char literals) and
+ * runs in a single linear pass with no backtracking.
+ */
 void scanBuffer(const char *buf, size_t len, const char *filename, FindingList *out) {
     size_t i = 0;
     size_t line = 1;
     size_t lineStart = 0;
 
     while (i < len) {
-        /* Cast a unsigned char obbligatorio: passare un char negativo (es. byte
-         * UTF-8) alle macro di <ctype.h> è Undefined Behavior in C. */
         unsigned char c = (unsigned char)buf[i];
 
         if (c == '\n') {
@@ -342,8 +411,7 @@ void scanBuffer(const char *buf, size_t len, const char *filename, FindingList *
             continue;
         }
 
-        /* Commento su riga singola //: gestisce anche il line-splicing C (\ a
-         * fine riga, sia LF che CRLF) che estende il commento alla riga seguente. */
+        /* Line comment, honouring backslash-newline continuations (LF / CRLF). */
         if (c == '/' && i + 1 < len && buf[i + 1] == '/') {
             i += 2;
             while (i < len) {
@@ -367,8 +435,7 @@ void scanBuffer(const char *buf, size_t len, const char *filename, FindingList *
             continue;
         }
 
-        /* Commento multi-riga (slash-asterisco): aggiorna sempre line/lineStart
-         * così le coordinate dei rilevamenti successivi restano esatte. */
+        /* Block comment. */
         if (c == '/' && i + 1 < len && buf[i + 1] == '*') {
             i += 2;
             while (i < len) {
@@ -387,8 +454,7 @@ void scanBuffer(const char *buf, size_t len, const char *filename, FindingList *
             continue;
         }
 
-        /* Stringhe "..." e caratteri '...': consuma le sequenze di escape (\")
-         * a coppie per non chiudere il literal su una virgoletta escapata. */
+        /* String and character literals; escapes are consumed in pairs. */
         if (c == '"' || c == '\'') {
             char quote = (char)c;
             i++;
@@ -424,14 +490,43 @@ void scanBuffer(const char *buf, size_t len, const char *filename, FindingList *
             continue;
         }
 
-        /* Identificatore C: [A-Za-z_][A-Za-z0-9_]* */
+        /* pp-number: digits, letters, '.', digit separators and exponent signs. */
+        if (isdigit(c) || (c == '.' && i + 1 < len && isdigit((unsigned char)buf[i + 1]))) {
+            i++;
+            while (i < len) {
+                unsigned char n = (unsigned char)buf[i];
+                if (isIdentChar(n) || n == '.') {
+                    i++;
+                } else if (n == '\'' && i + 1 < len && isIdentChar((unsigned char)buf[i + 1])) {
+                    i += 2;
+                } else if ((n == '+' || n == '-') &&
+                           (buf[i - 1] == 'e' || buf[i - 1] == 'E' ||
+                            buf[i - 1] == 'p' || buf[i - 1] == 'P')) {
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            continue;
+        }
+
+        /* Identifier: [A-Za-z_][A-Za-z0-9_]* */
         if (isalpha(c) || c == '_') {
             size_t start = i;
             size_t col = (start - lineStart) + 1;
             i++;
-            while (i < len && (isalnum((unsigned char)buf[i]) || buf[i] == '_')) {
+            while (i < len && isIdentChar((unsigned char)buf[i])) {
                 i++;
             }
+
+            if (i < len && buf[i] == '"' && isRawStringPrefix(buf + start, i - start)) {
+                size_t end = skipRawString(buf, len, i, &line, &lineStart);
+                if (end != 0) {
+                    i = end;
+                    continue;
+                }
+            }
+
             const CryptoRule *rule = matchRule(buf + start, i - start);
             if (rule != NULL) {
                 if (!rule->requireCall || isFollowedByParen(buf, len, i)) {
@@ -454,52 +549,66 @@ void scanBuffer(const char *buf, size_t len, const char *filename, FindingList *
 
 #ifndef IANUS_LEXER_ONLY
 
-static int hasCExtension(const char *name) {
+/* C, C++ and Objective-C translation units and headers. */
+static int hasSourceExtension(const char *name) {
+    static const char *const exts[] = {
+        ".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++",
+        ".ipp", ".inl", ".tpp", ".m", ".mm", NULL
+    };
     const char *dot = strrchr(name, '.');
     if (dot == NULL) return 0;
-    return (strcmp(dot, ".c") == 0 || strcmp(dot, ".h") == 0);
+    for (size_t i = 0; exts[i] != NULL; i++) {
+        if (strcmp(dot, exts[i]) == 0) return 1;
+    }
+    return 0;
 }
 
 static int hasBinExtension(const char *name) {
     const char *dot = strrchr(name, '.');
     if (dot == NULL) return 0;
-    return (strcmp(dot, ".so") == 0 ||
-            strcmp(dot, ".dylib") == 0 ||
-            strcmp(dot, ".bundle") == 0);
+    if (strcmp(dot, ".so") == 0 || strcmp(dot, ".dylib") == 0 ||
+        strcmp(dot, ".bundle") == 0 || strcmp(dot, ".o") == 0) {
+        return 1;
+    }
+    /* Versioned shared objects: libfoo.so.3, libfoo.so.1.1 */
+    return strstr(name, ".so.") != NULL;
 }
+
+/* When set, binary findings also include symbols the binary *defines*.
+ * Useful to audit a crypto library itself; off by default because a library
+ * that merely exports MD5 is not a consumer of MD5. */
+static int gIncludeExports = 0;
 
 typedef struct {
     const char *path;
     FindingList *out;
-    unsigned char seenRule[sizeof(rules) / sizeof(rules[0])];
+    unsigned char seen[sizeof(rules) / sizeof(rules[0])][2];
 } BinScanCtx;
 
-static void onBinarySymbol(const char *sym, size_t symLen,
-                           IanusBinFormat fmt, void *userdata) {
+static void onBinarySymbol(const char *sym, size_t symLen, IanusBinFormat fmt,
+                           int isImport, void *userdata) {
     (void)fmt;
     BinScanCtx *ctx = (BinScanCtx *)userdata;
+    if (!isImport && !gIncludeExports) return;
+
     const CryptoRule *rule = matchRule(sym, symLen);
     if (rule == NULL) return;
 
+    /* .dynsym and .symtab (or several Fat slices) list the same symbol more
+     * than once: report each (rule, import/export) pair once per file. */
     size_t idx = (size_t)(rule - rules);
-    if (idx < sizeof(ctx->seenRule) && ctx->seenRule[idx]) return;
-    if (idx < sizeof(ctx->seenRule)) ctx->seenRule[idx] = 1;
+    int slot = isImport ? 0 : 1;
+    if (ctx->seen[idx][slot]) return;
+    ctx->seen[idx][slot] = 1;
 
-    findingListPush(ctx->out, ctx->path, 0, 0, rule);
+    findingListPushKind(ctx->out, ctx->path, 0, 0, rule,
+                        isImport ? FINDING_BINARY_IMPORT : FINDING_BINARY_EXPORT);
 }
 
 /*
- * Carica un intero file regolare in un unico buffer contiguo nello Heap.
- * Perché fopen() seguito da fstat(fileno(fp)) invece di stat() prima di fopen()?
- * Elimina la race condition TOCTOU (Time-Of-Check to Time-Of-Use): controlliamo
- * tipo e dimensione sullo stesso descrittore già aperto.
- * Perché pattern "goto cleanup"? Centralizza free() e fclose() in un unico punto
- * di uscita, evitando leak nei rami d'errore.
- *
- * Valori di ritorno:
- *   0  = file letto (anche se vuoto: *outBuf = NULL, *outLen = 0)
- *   1  = file saltato (non regolare o oltre MAX_FILE_SIZE) -> non va contato
- *  -1  = errore I/O
+ * Reads a whole regular file. Type and size are checked with fstat() on the
+ * already-open descriptor to avoid a stat()/open() TOCTOU race.
+ * Returns 0 on success (empty file -> NULL/0), 1 if skipped, -1 on error.
  */
 static int readFile(const char *path, char **outBuf, size_t *outLen) {
     FILE *fp = NULL;
@@ -510,8 +619,6 @@ static int readFile(const char *path, char **outBuf, size_t *outLen) {
     *outBuf = NULL;
     *outLen = 0;
 
-    /* Modalità binaria "rb": impedisce traduzioni CR/LF e garantisce coerenza
-     * tra st.st_size e i byte letti da fread(). */
     fp = fopen(path, "rb");
     if (fp == NULL) {
         fprintf(stderr, "ianus: cannot open '%s': %s\n", path, strerror(errno));
@@ -555,7 +662,7 @@ static int readFile(const char *path, char **outBuf, size_t *outLen) {
 
     *outBuf = buf;
     *outLen = nread;
-    buf = NULL; /* Trasferimento esplicito di ownership al chiamante */
+    buf = NULL;
     rc = 0;
 
 cleanup:
@@ -571,16 +678,17 @@ static int scanFile(const char *path, FindingList *out,
 
     int rc = readFile(path, &buf, &len);
     if (rc < 0) return -1;
-    if (rc > 0) return 0; /* Saltato (oversized o non regolare): non incrementa il contatore */
+    if (rc > 0) return 0;
 
     if (buf != NULL && len > 0 &&
         ianus_bin_detect((const uint8_t *)buf, len) != IANUS_BIN_NONE) {
         (*filesScanned)++;
-        BinScanCtx ctx;
-        memset(&ctx, 0, sizeof(ctx));
-        ctx.path = path;
-        ctx.out = out;
-        ianus_bin_scan((const uint8_t *)buf, len, onBinarySymbol, &ctx);
+        BinScanCtx *ctx = xmalloc(sizeof(*ctx));
+        memset(ctx, 0, sizeof(*ctx));
+        ctx->path = path;
+        ctx->out = out;
+        ianus_bin_scan((const uint8_t *)buf, len, onBinarySymbol, ctx);
+        free(ctx);
         free(buf);
         return 0;
     }
@@ -599,14 +707,6 @@ static int scanFile(const char *path, FindingList *out,
     return 0;
 }
 
-/*
- * Attraversa file e directory ricorsivamente.
- * Perché stat() a depth == 0 e lstat() a depth > 0?
- * - Se l'utente passa esplicitamente un symlink da CLI (depth == 0), vuole che
- *   venga seguito e scansionato.
- * - Dentro le sottocartelle (depth > 0), lstat() intercetta i symlink e li
- *   ignora, bloccando alla radice i loop infiniti da symlink circolari.
- */
 #if !defined(IANUS_NO_MAIN) || defined(IANUS_TESTING)
 static const char *riskTierToString(RiskTier risk) {
     switch (risk) {
@@ -618,20 +718,44 @@ static const char *riskTierToString(RiskTier risk) {
     return "UNKNOWN";
 }
 
+static const char *findingKindToString(FindingKind kind) {
+    switch (kind) {
+    case FINDING_SOURCE:        return "source";
+    case FINDING_BINARY_IMPORT: return "binary-import";
+    case FINDING_BINARY_EXPORT: return "binary-export";
+    }
+    return "unknown";
+}
+
 #include "ianus_ignore.h"
 #include "ianus_cbom.h"
+#include "ianus_sarif.h"
 #endif
 
-/* Puntatore non-owning alla lista .ianusignore attiva durante la scansione CLI.
- * Evita di alterare la firma di scanPath() mantenendo zero allocazioni nel traversal. */
+/* Active ignore list and the length of the current scan root, so that
+ * anchored patterns ("src/vendor/") match paths relative to that root. */
 static const IgnoreList *gActiveIgnore = NULL;
+static size_t gRootLen = 0;
 
+static const char *relativeToRoot(const char *path) {
+    const char *rel = path + gRootLen;
+    while (*rel == '/') rel++;
+    return rel;
+}
+
+/*
+ * Recursive traversal. The path given on the command line (depth 0) is
+ * resolved with stat() so an explicit symlink is followed; below it lstat()
+ * is used and symlinks are skipped, which rules out symlink loops.
+ */
 static int scanPath(const char *path, int depth, FindingList *out, size_t *filesScanned) {
     if (depth > MAX_DIR_DEPTH) {
         fprintf(stderr, "ianus: max directory depth (%d) exceeded at '%s'\n",
                 MAX_DIR_DEPTH, path);
         return -1;
     }
+
+    if (depth == 0) gRootLen = strlen(path);
 
     struct stat st;
     int stRc = (depth == 0) ? stat(path, &st) : lstat(path, &st);
@@ -642,18 +766,14 @@ static int scanPath(const char *path, int depth, FindingList *out, size_t *files
 
     if (depth > 0 && S_ISLNK(st.st_mode)) return 0;
 
-    /* Potatura anticipata .ianusignore: esclude file/directory prima di opendir()/open().
-     * A depth == 0 rispettiamo sempre il target passato esplicitamente dall'utente. */
+    /* Prune ignored entries before opening them; never ignore an explicit target. */
     if (depth > 0 && gActiveIgnore != NULL &&
-        ianusIgnoreMatch(gActiveIgnore, path, S_ISDIR(st.st_mode))) {
+        ianusIgnoreMatch(gActiveIgnore, relativeToRoot(path), S_ISDIR(st.st_mode))) {
         return 0;
     }
 
     if (S_ISREG(st.st_mode)) {
-        if (depth == 0) {
-            return scanFile(path, out, filesScanned, 1);
-        }
-        if (hasCExtension(path)) {
+        if (depth == 0 || hasSourceExtension(path)) {
             return scanFile(path, out, filesScanned, 1);
         }
         if (hasBinExtension(path) || (st.st_mode & 0111) != 0) {
@@ -682,8 +802,7 @@ static int scanPath(const char *path, int depth, FindingList *out, size_t *files
             continue;
         }
 
-        /* Path allocato dinamicamente invece di char child[PATH_MAX] sullo stack:
-         * evita di consumare centinaia di KB di stack in ricorsioni profonde. */
+        /* Heap-allocated child path keeps deep recursion off the stack. */
         size_t nameLen = strlen(ent->d_name);
         size_t fullLen = dirLen + (size_t)needSlash + nameLen + 1;
         char *child = xmalloc(fullLen);
@@ -703,12 +822,27 @@ static int scanPath(const char *path, int depth, FindingList *out, size_t *files
 
 /* ======================= 6. Output Formatters & CLI ========================= */
 
-static int hasVulnerableFindings(const FindingList *list) {
+#if !defined(IANUS_NO_MAIN) || defined(IANUS_TESTING)
+/* A finding fails CI when it is vulnerable and at least as severe as the
+ * threshold (tiers are ordered: lower value = more urgent). */
+static int failsThreshold(const Finding *f, RiskTier failOn) {
+    return f->rule->risk != RISK_PQC_READY && f->rule->risk <= failOn;
+}
+
+static int hasFailingFindings(const FindingList *list, RiskTier failOn) {
     for (size_t i = 0; i < list->count; i++) {
-        if (list->items[i].rule->risk != RISK_PQC_READY) return 1;
+        if (failsThreshold(&list->items[i], failOn)) return 1;
     }
     return 0;
 }
+
+#endif
+
+#ifdef IANUS_TESTING
+static int hasVulnerableFindings(const FindingList *list) {
+    return hasFailingFindings(list, RISK_QUANTUM_SIG);
+}
+#endif
 
 #ifndef IANUS_NO_MAIN
 
@@ -729,9 +863,7 @@ static void countByRisk(const FindingList *list, size_t *broken,
     }
 }
 
-/* Perché serializzare il JSON a mano invece di includere cJSON/jansson?
- * In Fase 1 emettiamo solo output (non facciamo parsing JSON): un encoder RFC
- * 8259 sicuro richiede 20 righe e preserva la nostra politica a zero dipendenze. */
+/* Minimal RFC 8259 string encoder: output-only JSON does not need a library. */
 static void printJsonString(FILE *out, const char *s) {
     fputc('"', out);
     for (const unsigned char *p = (const unsigned char *)s; *p != '\0'; p++) {
@@ -778,8 +910,11 @@ static void printJson(const FindingList *list, size_t filesScanned) {
         printf("      \"file\": ");
         printJsonString(stdout, f->file);
         printf(",\n");
-        printf("      \"line\": %zu,\n", f->line);
-        printf("      \"column\": %zu,\n", f->col);
+        printf("      \"kind\": \"%s\",\n", findingKindToString(f->kind));
+        if (f->kind == FINDING_SOURCE) {
+            printf("      \"line\": %zu,\n", f->line);
+            printf("      \"column\": %zu,\n", f->col);
+        }
         printf("      \"symbol\": ");
         printJsonString(stdout, f->rule->symbol);
         printf(",\n");
@@ -796,90 +931,134 @@ static void printJson(const FindingList *list, size_t filesScanned) {
     printf("}\n");
 }
 
-static void printText(const FindingList *list, size_t filesScanned) {
+static void printText(const FindingList *list, size_t filesScanned, int quiet) {
     size_t broken, hndl, sig, pqc;
     countByRisk(list, &broken, &hndl, &sig, &pqc);
 
     for (size_t i = 0; i < list->count; i++) {
         const Finding *f = &list->items[i];
-        printf("[%s] %s:%zu:%zu: %s (%s) -> %s\n",
-               riskTierToString(f->rule->risk),
-               f->file, f->line, f->col,
-               f->rule->symbol, f->rule->algorithm,
-               f->rule->migration);
+        if (f->kind == FINDING_SOURCE) {
+            printf("[%s] %s:%zu:%zu: %s (%s) -> %s\n",
+                   riskTierToString(f->rule->risk), f->file, f->line, f->col,
+                   f->rule->symbol, f->rule->algorithm, f->rule->migration);
+        } else {
+            printf("[%s] %s: %s %s (%s) -> %s\n",
+                   riskTierToString(f->rule->risk), f->file,
+                   f->kind == FINDING_BINARY_IMPORT ? "imports" : "exports",
+                   f->rule->symbol, f->rule->algorithm, f->rule->migration);
+        }
     }
 
-    printf("\nianus %s: scanned %zu file(s), %zu finding(s) "
+    if (quiet) return;
+    printf("%sianus %s: scanned %zu file(s), %zu finding(s) "
            "[broken-classic: %zu, hndl-critical: %zu, quantum-signature: %zu, pqc-ready: %zu]\n",
+           list->count > 0 ? "\n" : "",
            IANUS_VERSION, filesScanned, list->count, broken, hndl, sig, pqc);
 }
 
 typedef enum {
     OUT_TEXT = 0,
     OUT_JSON = 1,
-    OUT_CBOM = 2
+    OUT_CBOM = 2,
+    OUT_SARIF = 3
 } OutputFormat;
 
 static void printUsage(FILE *out) {
     fprintf(out,
-            "Usage: ianus [--json | --cbom] [--ignore-file <file>] [--no-ignore] [--] <path> [path ...]\n"
+            "Usage: ianus [options] [--] <path> [path ...]\n"
             "\n"
-            "Options:\n"
-            "  --json               Output compact JSON report\n"
-            "  --cbom               Output OWASP CycloneDX 1.6 CBOM JSON\n"
-            "  --ignore-file <file> Load ignore patterns from <file> (default: .ianusignore)\n"
-            "  --no-ignore          Disable automatic .ianusignore loading\n"
+            "Scans C/C++/Objective-C sources and ELF64/Mach-O binaries for classical\n"
+            "and quantum-vulnerable cryptography.\n"
+            "\n"
+            "Output:\n"
+            "  --json               JSON report\n"
+            "  --cbom               OWASP CycloneDX 1.6 CBOM\n"
+            "  --sarif              SARIF 2.1.0 (GitHub code scanning)\n"
+            "  -q, --quiet          Text mode: omit the summary line\n"
+            "\n"
+            "Scanning:\n"
+            "  --include-exports    Also report crypto symbols a binary defines\n"
+            "                       (default: only symbols it imports/uses)\n"
+            "  --ignore-file <file> Read ignore patterns from <file> (default: .ianusignore)\n"
+            "  --no-ignore          Do not read any ignore file\n"
+            "\n"
+            "CI:\n"
+            "  --fail-on <tier>     Lowest tier that makes ianus exit 1:\n"
+            "                       broken | hndl | signature (default) | never\n"
+            "\n"
             "  -v, --version        Show version\n"
-            "  -h, --help           Show this help message\n"
-            "  --                   End of options (subsequent args are paths)\n"
+            "  -h, --help           Show this help\n"
             "\n"
             "Exit codes:\n"
-            "  0  Clean (no vulnerable primitives; pqc-ready findings allowed)\n"
+            "  0  No finding at or above the --fail-on tier\n"
             "  1  Vulnerable cryptographic primitives found\n"
             "  2  I/O or usage error\n");
+}
+
+/* Returns 0 and sets *tier, or -1 for an unknown name. "never" -> -2 marker. */
+static int parseFailOn(const char *s, int *tier) {
+    if (strcmp(s, "broken") == 0)    { *tier = RISK_BROKEN_CLASSIC; return 0; }
+    if (strcmp(s, "hndl") == 0)      { *tier = RISK_HNDL_CRITICAL;  return 0; }
+    if (strcmp(s, "signature") == 0) { *tier = RISK_QUANTUM_SIG;    return 0; }
+    if (strcmp(s, "never") == 0)     { *tier = -1;                  return 0; }
+    return -1;
 }
 
 int main(int argc, char **argv) {
     OutputFormat outFmt = OUT_TEXT;
     int endOfOpts = 0;
     int noIgnore = 0;
+    int quiet = 0;
+    int failOn = RISK_QUANTUM_SIG;
     const char *ignoreFile = NULL;
     const char **paths = xmalloc((size_t)argc * sizeof(*paths));
     size_t pathCount = 0;
 
-    /* Raccogliamo opzioni e percorsi in un array lineare: consente di passare
-     * --json / --cbom / --ignore-file in qualsiasi posizione prima di '--'. */
     for (int i = 1; i < argc; i++) {
-        if (!endOfOpts && strcmp(argv[i], "--") == 0) {
+        const char *a = argv[i];
+        if (endOfOpts || a[0] != '-' || a[1] == '\0') {
+            paths[pathCount++] = a;
+        } else if (strcmp(a, "--") == 0) {
             endOfOpts = 1;
-        } else if (!endOfOpts && strcmp(argv[i], "--json") == 0) {
+        } else if (strcmp(a, "--json") == 0) {
             outFmt = OUT_JSON;
-        } else if (!endOfOpts && strcmp(argv[i], "--cbom") == 0) {
+        } else if (strcmp(a, "--cbom") == 0) {
             outFmt = OUT_CBOM;
-        } else if (!endOfOpts && strcmp(argv[i], "--no-ignore") == 0) {
+        } else if (strcmp(a, "--sarif") == 0) {
+            outFmt = OUT_SARIF;
+        } else if (strcmp(a, "-q") == 0 || strcmp(a, "--quiet") == 0) {
+            quiet = 1;
+        } else if (strcmp(a, "--include-exports") == 0) {
+            gIncludeExports = 1;
+        } else if (strcmp(a, "--no-ignore") == 0) {
             noIgnore = 1;
-        } else if (!endOfOpts && strcmp(argv[i], "--ignore-file") == 0) {
+        } else if (strcmp(a, "--ignore-file") == 0 || strcmp(a, "--fail-on") == 0) {
             if (i + 1 >= argc) {
-                fprintf(stderr, "ianus: --ignore-file requires a path argument\n");
+                fprintf(stderr, "ianus: %s requires an argument\n", a);
                 free(paths);
                 return EXIT_IO_ERROR;
             }
-            ignoreFile = argv[++i];
-        } else if (!endOfOpts && (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0)) {
+            if (a[2] == 'i') {
+                ignoreFile = argv[++i];
+            } else if (parseFailOn(argv[++i], &failOn) != 0) {
+                fprintf(stderr, "ianus: unknown --fail-on tier '%s' "
+                                "(expected broken, hndl, signature or never)\n", argv[i]);
+                free(paths);
+                return EXIT_IO_ERROR;
+            }
+        } else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             free(paths);
             printUsage(stdout);
             return EXIT_CLEAN;
-        } else if (!endOfOpts && (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--version") == 0)) {
+        } else if (strcmp(a, "-v") == 0 || strcmp(a, "--version") == 0) {
             free(paths);
             printf("ianus %s\n", IANUS_VERSION);
             return EXIT_CLEAN;
-        } else if (!endOfOpts && argv[i][0] == '-' && argv[i][1] != '\0') {
-            fprintf(stderr, "ianus: unknown option '%s'\n", argv[i]);
+        } else {
+            fprintf(stderr, "ianus: unknown option '%s'\n", a);
             free(paths);
             printUsage(stderr);
             return EXIT_IO_ERROR;
-        } else {
-            paths[pathCount++] = argv[i];
         }
     }
 
@@ -892,21 +1071,13 @@ int main(int argc, char **argv) {
     IgnoreList ignoreList;
     ianusIgnoreInit(&ignoreList);
     if (!noIgnore) {
-        if (ignoreFile != NULL) {
-            if (ianusIgnoreLoadFile(&ignoreList, ignoreFile) != 0) {
-                fprintf(stderr, "ianus: cannot read ignore file '%s'\n", ignoreFile);
-                ianusIgnoreFree(&ignoreList);
-                free(paths);
-                return EXIT_IO_ERROR;
-            }
-        } else {
-            int rc = ianusIgnoreLoadFile(&ignoreList, ".ianusignore");
-            if (rc < 0) {
-                fprintf(stderr, "ianus: error reading '.ianusignore'\n");
-                ianusIgnoreFree(&ignoreList);
-                free(paths);
-                return EXIT_IO_ERROR;
-            }
+        int rc = ianusIgnoreLoadFile(&ignoreList, ignoreFile != NULL ? ignoreFile : ".ianusignore");
+        if (rc < 0 || (rc > 0 && ignoreFile != NULL)) {
+            fprintf(stderr, "ianus: cannot read ignore file '%s'\n",
+                    ignoreFile != NULL ? ignoreFile : ".ianusignore");
+            ianusIgnoreFree(&ignoreList);
+            free(paths);
+            return EXIT_IO_ERROR;
         }
         if (ignoreList.count > 0) {
             gActiveIgnore = &ignoreList;
@@ -925,16 +1096,19 @@ int main(int argc, char **argv) {
     }
     gActiveIgnore = NULL;
 
-    if (outFmt == OUT_CBOM) {
-        ianusCbomWrite(stdout, &findings, filesScanned);
-    } else if (outFmt == OUT_JSON) {
-        printJson(&findings, filesScanned);
-    } else {
-        printText(&findings, filesScanned);
+    switch (outFmt) {
+    case OUT_CBOM:  ianusCbomWrite(stdout, &findings, filesScanned); break;
+    case OUT_SARIF: ianusSarifWrite(stdout, &findings); break;
+    case OUT_JSON:  printJson(&findings, filesScanned); break;
+    case OUT_TEXT:  printText(&findings, filesScanned, quiet); break;
     }
 
-    int exitCode = hadError ? EXIT_IO_ERROR
-                            : (hasVulnerableFindings(&findings) ? EXIT_FINDINGS : EXIT_CLEAN);
+    int exitCode = EXIT_CLEAN;
+    if (hadError) {
+        exitCode = EXIT_IO_ERROR;
+    } else if (failOn >= 0 && hasFailingFindings(&findings, (RiskTier)failOn)) {
+        exitCode = EXIT_FINDINGS;
+    }
 
     findingListFree(&findings);
     ianusIgnoreFree(&ignoreList);

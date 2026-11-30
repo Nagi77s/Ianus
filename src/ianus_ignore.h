@@ -1,21 +1,13 @@
 /*
- * ianus_ignore.h - Supporto .ianusignore con glob matcher iterativo O(P*S).
+ * ianus_ignore.h - .ianusignore support (a practical subset of .gitignore).
  *
- * Scelte architetturali (stile antirez):
- * 1. Perché NON usare <fnmatch.h>?
- *    POSIX fnmatch() non supporta il globbing ricorsivo '**' (es. ricorsivo su sottodirectory con doppio asterisco)
- *    e presenta differenze sottili di comportamento tra BSD/macOS e GNU/Linux.
- * 2. Perché NON usare <regex.h>?
- *    Compilare decine di regex all'avvio aggiunge complessità e rischi di
- *    backtracking catastrofico (ReDoS) su path lunghi o patologici.
- * 3. Perché un matcher iterativo a doppio punto di backtrack invece della ricorsione?
- *    La ricorsione su glob come "a*a*a*a*b" degenera in tempo esponenziale e
- *    consuma stack. Tenendo due soli stati di backtrack ('*' intra-directory e
- *    '**' cross-directory), il matcher gira in spazio O(1), zero allocazioni
- *    nel hot-loop di scansione e tempo garantito O(P*S) nel caso peggiore.
- * 4. Semantica last-match-wins con '!':
- *    Come in .gitignore, le regole vengono valutate in ordine di apparizione;
- *    una regola preceduta da '!' può re-includere un file precedentemente escluso.
+ * - fnmatch() is not used: POSIX has no '**' and BSD/GNU behaviour differs.
+ * - The matcher is iterative with two backtrack points ('*' within a path
+ *   segment, '**' across segments): O(1) space and O(P*S) worst-case time,
+ *   unlike a naive recursive glob that goes exponential on "a*a*a*a*b".
+ * - Rules are evaluated in order, last match wins; '!' re-includes a path.
+ * - Patterns containing '/' are anchored to the scan root; others match the
+ *   basename at any depth.
  */
 
 #ifndef IANUS_IGNORE_H
@@ -28,9 +20,9 @@
 
 typedef struct {
     char *pattern;
-    int dirOnly;   /* 1 se la regola termina con '/' (es. "vendor/") */
-    int anchored;  /* 1 se contiene '/' interno -> matcha sul path relativo */
-    int negated;   /* 1 se inizia con '!' -> annulla un'esclusione precedente */
+    int dirOnly;   /* pattern ended with '/': match directories only */
+    int anchored;  /* contains '/': match the path relative to the root */
+    int negated;   /* started with '!': re-include */
 } IgnoreRule;
 
 typedef struct {
@@ -56,11 +48,11 @@ static void ianusIgnoreFree(IgnoreList *list) {
 }
 
 /*
- * Matcher iterativo per glob stile .gitignore:
- *   - '?'  matcha esattamente un carattere diverso da '/'
- *   - '*'  matcha zero o più caratteri diversi da '/'
- *   - '**' matcha zero o più caratteri inclusi '/' (con '**\/' capace di
- *          matchare anche zero directory, così "**\/foo.c" matcha "foo.c").
+ * Glob matcher:
+ *   '?'   one character other than '/'
+ *   '*'   zero or more characters other than '/'
+ *   '**'  zero or more characters including '/'; a leading "**\/" also
+ *         matches zero directories, so "**\/foo.c" matches "foo.c".
  */
 static int ianusGlobMatch(const char *pat, const char *str) {
     const char *p = pat;
@@ -82,7 +74,7 @@ static int ianusGlobMatch(const char *pat, const char *str) {
             }
             dstarPat = p;
             dstarStr = s;
-            /* Un nuovo '**' domina qualunque '*' precedente. */
+            /* a new '**' supersedes any earlier '*' */
             starPat = NULL;
             continue;
         }
@@ -97,18 +89,18 @@ static int ianusGlobMatch(const char *pat, const char *str) {
             s++;
             continue;
         }
-        /* Backtrack 1: '*' singolo (non può mai attraversare '/') */
+        /* backtrack 1: '*' never crosses '/' */
         if (starPat != NULL && *starStr != '/') {
             starStr++;
             s = starStr;
             p = starPat;
             continue;
         }
-        /* Backtrack 2: '**' ricorsivo (può attraversare '/') */
+        /* backtrack 2: '**' may cross '/' */
         if (dstarPat != NULL) {
             if (dstarSlash) {
-                /* Per '**\/' avanziamo al prossimo confine di directory ('/')
-                 * così "**\/foo.c" non matcha erroneamente "barfoo.c". */
+                /* for '**\/' resume at the next directory boundary, so that
+                 * "**\/foo.c" does not match "barfoo.c" */
                 while (*dstarStr != '\0' && *dstarStr != '/') dstarStr++;
                 if (*dstarStr == '/') {
                     dstarStr++;
@@ -128,7 +120,7 @@ static int ianusGlobMatch(const char *pat, const char *str) {
         return 0;
     }
 
-    /* Consuma eventuali wildcard finali (*, **, **\/) rimasti nel pattern. */
+    /* trailing wildcards (*, **, **\/) match the empty string */
     while (*p == '*') {
         if (p[1] == '*') {
             while (*p == '*') p++;
@@ -140,17 +132,17 @@ static int ianusGlobMatch(const char *pat, const char *str) {
     return (*p == '\0');
 }
 
-/* Aggiunge una singola riga di regola già letta (ignora commenti '#' e righe vuote). */
+/* Parses one line of an ignore file; blank lines and '#' comments are skipped. */
 static void ianusIgnoreAddLine(IgnoreList *list, const char *rawLine) {
     size_t len = strlen(rawLine);
 
-    /* Rimuove \r, \n e spazi/tab finali */
+    /* strip trailing CR/LF and blanks */
     while (len > 0 && (rawLine[len - 1] == '\n' || rawLine[len - 1] == '\r' ||
                        rawLine[len - 1] == ' '  || rawLine[len - 1] == '\t')) {
         len--;
     }
 
-    /* Salta eventuali spazi iniziali */
+    /* skip leading blanks */
     size_t start = 0;
     while (start < len && (rawLine[start] == ' ' || rawLine[start] == '\t')) {
         start++;
@@ -171,7 +163,7 @@ static void ianusIgnoreAddLine(IgnoreList *list, const char *rawLine) {
         if (start >= len) return;
     }
 
-    /* Un '/' iniziale ancora la regola alla radice senza restare nel pattern */
+    /* a leading '/' anchors the rule and is dropped from the pattern */
     int anchored = 0;
     if (rawLine[start] == '/') {
         anchored = 1;
@@ -202,9 +194,8 @@ static void ianusIgnoreAddLine(IgnoreList *list, const char *rawLine) {
 }
 
 /*
- * Carica un file .ianusignore.
- * Ritorna 0 se caricato con successo, 1 se il file non esiste (non è un errore
- * quando si tenta il caricamento automatico di ".ianusignore"), -1 su altri errori I/O.
+ * Loads an ignore file. Returns 0 on success, 1 if it does not exist (not an
+ * error for the implicit ".ianusignore"), -1 on any other I/O error.
  */
 static int ianusIgnoreLoadFile(IgnoreList *list, const char *path) {
     FILE *fp = fopen(path, "r");
@@ -213,8 +204,7 @@ static int ianusIgnoreLoadFile(IgnoreList *list, const char *path) {
     char buf[1024];
     while (fgets(buf, (int)sizeof(buf), fp) != NULL) {
         size_t n = strlen(buf);
-        /* Se una riga supera 1023 byte, scartiamo il residuo fino a '\n'
-         * invece di spezzarla in due regole false. */
+        /* drop over-long lines entirely rather than splitting them */
         if (n == sizeof(buf) - 1u && buf[n - 1u] != '\n') {
             int ch;
             while ((ch = fgetc(fp)) != EOF && ch != '\n') { /* skip */ }
@@ -229,10 +219,9 @@ static int ianusIgnoreLoadFile(IgnoreList *list, const char *path) {
 }
 
 /*
- * Valuta se 'path' deve essere ignorato.
- * - Normalizza prefissi "./" così "./vendor" e "vendor" si comportano allo stesso modo.
- * - Quando una directory matcha una regola dirOnly (es. "vendor/"), il chiamante
- *   pota l'intero sottoalbero prima ancora di chiamare opendir().
+ * Returns 1 if `path` (relative to the scan root) is ignored. Leading "./"
+ * is normalised away. When a directory matches, the caller prunes the whole
+ * subtree without opening it.
  */
 static int ianusIgnoreMatch(const IgnoreList *list, const char *path, int isDir) {
     if (list == NULL || list->count == 0 || path == NULL) return 0;

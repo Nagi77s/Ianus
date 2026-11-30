@@ -8,7 +8,7 @@ All notable changes are listed here. The project follows
 ### Added
 - `--sarif`: SARIF 2.1.0 output for GitHub code scanning, one rule per risk
   tier with `security-severity` so alerts are ranked correctly.
-- Reusable GitHub Action (`uses: Nagi77s/Ianus@v1`) that uploads SARIF and
+- Reusable GitHub Action (`uses: Nagi77s/Ianus@v1.1.0`) that uploads SARIF and
   writes a CycloneDX CBOM.
 - `--fail-on broken|hndl|signature|never` to choose which tier fails CI.
 - `--include-exports` to also report crypto symbols a binary defines.

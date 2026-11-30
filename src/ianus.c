@@ -56,7 +56,8 @@
 #include <sys/stat.h>
 #endif
 
-#define IANUS_VERSION   "0.1.0"
+#define IANUS_VERSION   "0.2.0"
+#include "ianus_bin.h"
 #define MAX_FILE_SIZE   (64UL * 1024UL * 1024UL) /* Limite 64 MiB: evita OOM su file enormi */
 #define MAX_DIR_DEPTH   128                      /* Limite ricorsione: protegge lo Stack */
 
@@ -122,6 +123,10 @@ static const CryptoRule rules[] = {
     RULE("SHA1_Update",          "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Migrate to SHA-256/SHA-3 via OpenSSL EVP_Digest*"),
     RULE("SHA1_Final",           "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Migrate to SHA-256/SHA-3 via OpenSSL EVP_Digest*"),
     RULE("SHA1",                 "SHA-1",    RISK_BROKEN_CLASSIC, 1, "Migrate to SHA-256/SHA-3 via OpenSSL EVP_Digest*"),
+    RULE("CC_MD5",               "MD5",      RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256 or CryptoKit SHA256"),
+    RULE("CC_MD5_Init",          "MD5",      RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256_Init or CryptoKit SHA256"),
+    RULE("CC_SHA1",              "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256 or CryptoKit SHA256"),
+    RULE("CC_SHA1_Init",         "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256_Init or CryptoKit SHA256"),
     RULE("EVP_sha1",             "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Replace EVP_sha1() with EVP_sha256() or EVP_sha3_256()"),
     RULE("DES_set_key",          "DES",      RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM via EVP_aes_256_gcm()"),
     RULE("DES_ecb_encrypt",      "DES",      RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM via EVP_aes_256_gcm()"),
@@ -406,6 +411,34 @@ static int hasCExtension(const char *name) {
     return (strcmp(dot, ".c") == 0 || strcmp(dot, ".h") == 0);
 }
 
+static int hasBinExtension(const char *name) {
+    const char *dot = strrchr(name, '.');
+    if (dot == NULL) return 0;
+    return (strcmp(dot, ".so") == 0 ||
+            strcmp(dot, ".dylib") == 0 ||
+            strcmp(dot, ".bundle") == 0);
+}
+
+typedef struct {
+    const char *path;
+    FindingList *out;
+    unsigned char seenRule[sizeof(rules) / sizeof(rules[0])];
+} BinScanCtx;
+
+static void onBinarySymbol(const char *sym, size_t symLen,
+                           IanusBinFormat fmt, void *userdata) {
+    (void)fmt;
+    BinScanCtx *ctx = (BinScanCtx *)userdata;
+    const CryptoRule *rule = matchRule(sym, symLen);
+    if (rule == NULL) return;
+
+    size_t idx = (size_t)(rule - rules);
+    if (idx < sizeof(ctx->seenRule) && ctx->seenRule[idx]) return;
+    if (idx < sizeof(ctx->seenRule)) ctx->seenRule[idx] = 1;
+
+    findingListPush(ctx->out, ctx->path, 0, 0, rule);
+}
+
 /*
  * Carica un intero file regolare in un unico buffer contiguo nello Heap.
  * Perché fopen() seguito da fstat(fileno(fp)) invece di stat() prima di fopen()?
@@ -482,7 +515,8 @@ cleanup:
     return rc;
 }
 
-static int scanFile(const char *path, FindingList *out, size_t *filesScanned) {
+static int scanFile(const char *path, FindingList *out,
+                    size_t *filesScanned, int allowText) {
     char *buf = NULL;
     size_t len = 0;
 
@@ -490,10 +524,25 @@ static int scanFile(const char *path, FindingList *out, size_t *filesScanned) {
     if (rc < 0) return -1;
     if (rc > 0) return 0; /* Saltato (oversized o non regolare): non incrementa il contatore */
 
+    if (buf != NULL && len > 0 &&
+        ianus_bin_detect((const uint8_t *)buf, len) != IANUS_BIN_NONE) {
+        (*filesScanned)++;
+        BinScanCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.path = path;
+        ctx.out = out;
+        ianus_bin_scan((const uint8_t *)buf, len, onBinarySymbol, &ctx);
+        free(buf);
+        return 0;
+    }
+
+    if (!allowText) {
+        free(buf);
+        return 0;
+    }
+
     (*filesScanned)++;
 
-    /* Liberiamo buf indipendentemente da len: se il file venisse troncato a 0
-     * byte tra fstat() e fread(), buf non è NULL e va comunque liberato. */
     if (buf != NULL) {
         if (len > 0) scanBuffer(buf, len, path, out);
         free(buf);
@@ -526,10 +575,14 @@ static int scanPath(const char *path, int depth, FindingList *out, size_t *files
     if (depth > 0 && S_ISLNK(st.st_mode)) return 0;
 
     if (S_ISREG(st.st_mode)) {
-        /* A depth == 0 scansioniamo qualsiasi file passato esplicitamente;
-         * dentro le cartelle filtriamo solo sorgenti .c e .h. */
-        if (depth == 0 || hasCExtension(path)) {
-            return scanFile(path, out, filesScanned);
+        if (depth == 0) {
+            return scanFile(path, out, filesScanned, 1);
+        }
+        if (hasCExtension(path)) {
+            return scanFile(path, out, filesScanned, 1);
+        }
+        if (hasBinExtension(path) || (st.st_mode & 0111) != 0) {
+            return scanFile(path, out, filesScanned, 0);
         }
         return 0;
     }

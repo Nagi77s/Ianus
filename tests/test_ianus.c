@@ -245,6 +245,133 @@ static void testFilesystemAndSymlinks(void) {
     findingListFree(&linkList);
 }
 
+static void putLe16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static void putLe32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void putLe64(uint8_t *p, uint64_t v) {
+    putLe32(p, (uint32_t)(v & 0xFFFFFFFFu));
+    putLe32(p + 4, (uint32_t)(v >> 32));
+}
+
+static void putBe32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)((v >> 24) & 0xFFu);
+    p[1] = (uint8_t)((v >> 16) & 0xFFu);
+    p[2] = (uint8_t)((v >> 8) & 0xFFu);
+    p[3] = (uint8_t)(v & 0xFFu);
+}
+
+static void testBinCollect(const char *sym, size_t len,
+                           IanusBinFormat fmt, void *ud) {
+    (void)fmt;
+    FindingList *out = (FindingList *)ud;
+    const CryptoRule *r = matchRule(sym, len);
+    if (r != NULL) findingListPush(out, "mem.bin", 0, 0, r);
+}
+
+static void testBinaryElfAndMacho(void) {
+    /* 1. ELF64 sintetico (240 byte) con .dynsym + .dynstr e suffisso @EVP */
+    uint8_t elf[240];
+    memset(elf, 0, sizeof(elf));
+    elf[0] = 0x7Fu; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
+    elf[4] = 2u; elf[5] = 1u; elf[6] = 1u;
+    putLe64(elf + 40, 64u);
+    putLe16(elf + 58, 64u);
+    putLe16(elf + 60, 2u);
+
+    putLe32(elf + 64 + 4, 11u);
+    putLe64(elf + 64 + 24, 192u);
+    putLe64(elf + 64 + 32, 24u);
+    putLe32(elf + 64 + 40, 1u);
+    putLe64(elf + 64 + 56, 24u);
+
+    putLe32(elf + 128 + 4, 3u);
+    putLe64(elf + 128 + 24, 216u);
+    putLe64(elf + 128 + 32, 24u);
+
+    putLe32(elf + 192, 1u);
+    memcpy(elf + 216, "\0RSA_public_encrypt@EVP\0", 24);
+
+    ASSERT_EQ(ianus_bin_detect(elf, sizeof(elf)), IANUS_BIN_ELF64, "detect ELF64");
+    FindingList elfList;
+    findingListInit(&elfList);
+    ASSERT_EQ(ianus_bin_scan(elf, sizeof(elf), testBinCollect, &elfList), 1, "scan ELF64");
+    ASSERT_EQ(elfList.count, 1, "ELF64 must strip @version and match RSA_public_encrypt");
+    ASSERT_TRUE(strcmp(elfList.items[0].rule->symbol, "RSA_public_encrypt") == 0, "ELF64 symbol");
+    findingListFree(&elfList);
+
+    /* 2. Mach-O 64-bit sintetico (112 byte) con LC_SYMTAB, prefisso '_' e N_STAB */
+    uint8_t macho[112];
+    memset(macho, 0, sizeof(macho));
+    putLe32(macho + 0, 0xFEEDFACFu);
+    putLe32(macho + 16, 1u);
+    putLe32(macho + 20, 24u);
+
+    putLe32(macho + 32, 0x2u);
+    putLe32(macho + 36, 24u);
+    putLe32(macho + 40, 56u);
+    putLe32(macho + 44, 2u);
+    putLe32(macho + 48, 88u);
+    putLe32(macho + 52, 24u);
+
+    putLe32(macho + 56, 1u);
+    macho[60] = 0x01u;
+
+    putLe32(macho + 72, 9u);
+    macho[76] = 0x20u;
+
+    memcpy(macho + 88, "\0_CC_MD5\0_ECDSA_sign\0\0", 22);
+
+    ASSERT_EQ(ianus_bin_detect(macho, sizeof(macho)), IANUS_BIN_MACHO64, "detect Mach-O 64");
+    FindingList machoList;
+    findingListInit(&machoList);
+    ASSERT_EQ(ianus_bin_scan(macho, sizeof(macho), testBinCollect, &machoList), 1, "scan Mach-O 64");
+    ASSERT_EQ(machoList.count, 1, "Mach-O must match _CC_MD5 and ignore N_STAB");
+    ASSERT_TRUE(strcmp(machoList.items[0].rule->symbol, "CC_MD5") == 0, "Mach-O stripped symbol");
+    findingListFree(&machoList);
+
+    /* 3. Universal Fat Binary */
+    uint8_t fat[28 + sizeof(macho)];
+    memset(fat, 0, sizeof(fat));
+    putBe32(fat + 0, 0xCAFEBABEu);
+    putBe32(fat + 4, 1u);
+    putBe32(fat + 16, 28u);
+    putBe32(fat + 20, (uint32_t)sizeof(macho));
+    memcpy(fat + 28, macho, sizeof(macho));
+
+    ASSERT_EQ(ianus_bin_detect(fat, sizeof(fat)), IANUS_BIN_MACHO_FAT, "detect Mach-O Fat");
+    FindingList fatList;
+    findingListInit(&fatList);
+    ASSERT_EQ(ianus_bin_scan(fat, sizeof(fat), testBinCollect, &fatList), 1, "scan Mach-O Fat");
+    ASSERT_EQ(fatList.count, 1, "Fat slice must detect CC_MD5");
+    findingListFree(&fatList);
+
+    /* 4. Java .class non deve essere scambiato per Fat */
+    uint8_t javaClass[8] = { 0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x00, 0x00, 0x34 };
+    ASSERT_EQ(ianus_bin_detect(javaClass, sizeof(javaClass)), IANUS_BIN_NONE, "ignore Java .class");
+
+    /* 5. Buffer binari ostili/overflow: zero crash con ASan/UBSan */
+    uint8_t badElf[64];
+    memset(badElf, 0, sizeof(badElf));
+    badElf[0] = 0x7Fu; badElf[1] = 'E'; badElf[2] = 'L'; badElf[3] = 'F';
+    badElf[4] = 2u; badElf[5] = 1u;
+    putLe64(badElf + 40, UINT64_MAX - 8u);
+    putLe16(badElf + 58, 64u);
+    putLe16(badElf + 60, 4u);
+    FindingList badList;
+    findingListInit(&badList);
+    ASSERT_EQ(ianus_bin_scan(badElf, sizeof(badElf), testBinCollect, &badList), 0, "reject overflow ELF");
+    findingListFree(&badList);
+}
+
 int main(void) {
     printf("Running ianus v%s unit test suite...\n", IANUS_VERSION);
 
@@ -255,6 +382,7 @@ int main(void) {
     RUN_TEST(testIdentifierBoundaries);
     RUN_TEST(testHostileBuffers);
     RUN_TEST(testFilesystemAndSymlinks);
+    RUN_TEST(testBinaryElfAndMacho);
 
     printf("\nSummary: %d run, %d failed\n", testsRun, testsFailed);
     return (testsFailed == 0) ? 0 : 1;

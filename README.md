@@ -141,11 +141,26 @@ third_party/
 ## Results on real projects
 
 On curl, nginx, OpenSSH, Redis, Git and PostgreSQL (3.5 M lines in total),
-ianus runs at about 4 M lines/s on one core, and 82 % of its findings are
+ianus runs at about 3.7 M lines/s on one core, and 82 % of its findings are
 real call sites (the rest are declarations and macro aliases). It correctly
 picks out OpenSSH's hybrid `mlkem768x25519` key exchange next to the
 classical algorithms kept for compatibility. Full write-up, including the
 false positives and blind spots: [docs/real-world-scans.md](docs/real-world-scans.md).
+
+## Compared with grep and Semgrep
+
+Same 121 symbols, same six projects, one thread each
+([full benchmark](docs/benchmarks.md)):
+
+| Tool | Time | Peak memory | What it reports |
+|---|---:|---:|---|
+| ripgrep | 0.13 s | 6.6 MiB | 480 lines, about 2/3 of the matches in comments, strings and log messages |
+| grep | 0.47 s | 4.3 MiB | same as ripgrep |
+| **ianus** | **0.95 s** | **2.7 MiB** | **170 lines; misses none of the code matches grep finds** |
+| Semgrep | 47.1 s | 218 MiB | 97 lines; drops real calls in files it cannot fully parse |
+
+grep is faster; ianus is the one whose output you can act on without
+reading two lines of noise for every real hit.
 
 ## How it works
 

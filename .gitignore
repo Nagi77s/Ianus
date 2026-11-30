@@ -8,3 +8,4 @@ fuzz_ianus
 # OS & Editor files
 .DS_Store
 .vscode/
+cbom.json

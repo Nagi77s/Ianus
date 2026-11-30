@@ -6,20 +6,65 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ ubuntu-latest, macos-latest ]
+        cc: [ clang, gcc ]
+        exclude:
+          - os: macos-latest   # gcc is an alias for clang on macOS runners
+            cc: gcc
     runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ matrix.cc }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build and run tests with ASan/UBSan
+      - name: Unit tests (ASan + UBSan)
+        run: make test
+      - name: Build
+        run: make
+      - name: End-to-end tests
+        run: make e2e
+
+  schemas:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make
+      - name: Validate CBOM (CycloneDX 1.6) and SARIF 2.1.0 output
         run: |
-          make test
-          make
-          set +e
-          ./ianus --json examples/
-          rc=$?
-          set -e
-          test "$rc" -eq 1
+          pip install --quiet check-jsonschema
+          ./ianus --cbom  examples > cbom.json  || test $? -eq 1
+          ./ianus --sarif examples > sarif.json || test $? -eq 1
+          check-jsonschema --schemafile https://raw.githubusercontent.com/CycloneDX/specification/master/schema/bom-1.6.schema.json cbom.json
+          check-jsonschema --schemafile https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json sarif.json
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fuzz the lexer and binary parsers for 60 seconds
+        run: |
+          make fuzz
+          mkdir -p corpus && cp examples/* corpus/
+          ./fuzz_ianus -max_total_time=60 corpus
+
+  dogfood:
+    # ianus scans its own source with the action defined in this repository,
+    # under the strictest policy. (examples/ is vulnerable on purpose.)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          path: src tests fuzz
+          fail-on: signature

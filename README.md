@@ -1,36 +1,193 @@
 # ianus
 
-Zero-dependency C99 static & binary scanner that detects classical and quantum-vulnerable cryptographic primitives in C/C++ codebases and compiled binaries (ELF64, Mach-O 64-bit, Universal Fat), outputting human-readable reports or JSON CBOMs.
+[![CI](https://github.com/Nagi77s/Ianus/actions/workflows/ci.yml/badge.svg)](https://github.com/Nagi77s/Ianus/actions/workflows/ci.yml)
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
-## Features
+**Find the cryptography in C/C++ code and binaries that a quantum computer
+will break, and get a CycloneDX CBOM and GitHub code-scanning alerts for it.**
 
-- **Zero external dependencies:** Pure C99 + POSIX.1-2008. Compiles cleanly with `-Wall -Wextra -Werror -pedantic`.
-- **Dual Source & Binary Inspection:**
-  - **Source mode (`.c`, `.h`):** Zero-copy lexer that strips C comments, string/character literals, and backslash-newline splices before matching cryptographic APIs.
-  - **Binary mode (`.so`, `.dylib`, executables, object files):** Endian-explicit, bounds-checked **ELF64** (`.dynsym` / `.symtab`) and **Mach-O 64-bit / Universal Fat** (`LC_SYMTAB`) symbol parsers written without `<elf.h>` or `<mach-o/loader.h>` — capable of cross-scanning Linux binaries on macOS and vice versa.
-- **Three-tier risk classification:**
-  - `broken-classic`: Broken hashes/ciphers (`MD5`, `SHA-1`, `DES`, `3DES`, `RC4`, Apple `CC_MD5`/`CC_SHA1`) requiring immediate remediation.
-  - `hndl-critical`: Key exchange / public-key encryption (`RSA`, `DH`, `ECDH`) vulnerable to *Harvest Now, Decrypt Later* attacks (migrate to hybrid `ML-KEM`).
-  - `quantum-signature`: Digital signatures (`ECDSA`, `Ed25519`, `DSA`) vulnerable to Shor's algorithm (migrate to `ML-DSA` / `SLH-DSA`).
-- **CI/CD ready:** Returns exit code `0` when clean, `1` when vulnerable primitives are found, and `2` on usage or I/O errors.
+ianus is a single-file, zero-dependency C99 scanner. Point it at a source tree,
+a shared library or an executable; it reports every use of MD5, SHA-1, DES,
+RSA, (EC)DH, ECDSA, Ed25519 and friends, ranks them by how urgently they need
+to migrate, and inventories the post-quantum primitives (ML-KEM, ML-DSA,
+SLH-DSA, hybrid TLS groups) that are already in place.
 
-## Build & Test
+```text
+$ ianus examples/openssl3_migration.c
+[HNDL-CRITICAL] examples/openssl3_migration.c:11:45: EVP_PKEY_RSA (RSA) -> RSA key: audit role; encryption -> hybrid ML-KEM, signatures -> ML-DSA
+[PQC-READY] examples/openssl3_migration.c:19:42: ML-KEM (ML-KEM) -> Post-quantum KEM compliant with NIST FIPS 203
+[PQC-READY] examples/openssl3_migration.c:24:35: X25519MLKEM768 (X25519MLKEM768) -> Hybrid PQC key exchange (FIPS 203 ML-KEM-768 + X25519)
+[HNDL-CRITICAL] examples/openssl3_migration.c:24:35: X25519 (X25519) -> Upgrade standalone X25519 group to hybrid X25519MLKEM768
+[BROKEN-CLASSIC] examples/openssl3_migration.c:28:33: EVP_md5 (MD5) -> Replace EVP_md5() with EVP_sha256() or EVP_sha3_256()
 
-```sh
-make
-make test
+ianus 1.1.0: scanned 1 file(s), 5 finding(s) [broken-classic: 1, hndl-critical: 2, quantum-signature: 0, pqc-ready: 2]
 ```
 
-## Usage
+## Why
+
+NIST published the first post-quantum standards in August 2024 (FIPS 203
+ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA), and migration deadlines such as
+NSA's CNSA 2.0 start this decade. Every migration starts with the same
+question: *where is our cryptography?* Existing CBOM generators focus on
+Java, Python and Go. Much of the world's TLS, SSH and embedded code is C and
+C++, and often only the compiled binary is available. ianus covers that gap.
+
+## Quick start
 
 ```sh
-# Scan source directories, shared libraries, or compiled executables
-./ianus path/to/src path/to/binary
-
-# Emit a JSON Cryptographic Bill of Materials (CBOM)
-./ianus --json path/to/project > cbom.json
+git clone https://github.com/Nagi77s/Ianus && cd Ianus
+make                      # one C99 file, no dependencies
+./ianus path/to/project   # sources, .so/.dylib, executables, object files
 ```
+
+`make install` puts the binary and the man page under `/usr/local`.
+
+## Risk tiers
+
+Findings are ordered by migration urgency, not just "weak / strong":
+
+| Tier | Meaning | Examples | Typical action |
+|---|---|---|---|
+| `BROKEN-CLASSIC` | Broken or withdrawn today, no quantum computer needed | MD5, SHA-1, DES, 3DES, RC4, Blowfish, DSA | Fix now |
+| `HNDL-CRITICAL` | Key exchange / encryption. Traffic recorded today can be decrypted later (*Harvest Now, Decrypt Later*) | RSA encryption, DH, ECDH, X25519 | Move to hybrid ML-KEM first |
+| `QUANTUM-SIGNATURE` | Signatures forgeable with Shor's algorithm, but not retroactively | ECDSA, Ed25519, RSA-PSS | Plan ML-DSA / SLH-DSA |
+| `PQC-READY` | NIST post-quantum primitive or hybrid group | ML-KEM, ML-DSA, SLH-DSA, X25519MLKEM768 | Inventory only |
+
+## Use it in GitHub Actions
+
+```yaml
+jobs:
+  pqc-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write      # for code-scanning alerts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Nagi77s/Ianus@v1
+        with:
+          path: src
+          fail-on: broken          # broken | hndl | signature | never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cbom
+          path: ianus-cbom.cdx.json
+```
+
+Each finding appears as an alert on the exact line in the **Security** tab and
+in pull requests, and the job uploads a CycloneDX CBOM as an artifact.
+
+## What it detects
+
+**Sources** (`.c .h .cc .cpp .cxx .hpp .hh .m .mm` and other C-family
+extensions) for:
+
+- OpenSSL legacy APIs (`MD5_Init`, `RSA_public_encrypt`, `ECDSA_sign`, ...)
+- OpenSSL 3 EVP: key-type IDs (`EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, ...)`),
+  digests and ciphers (`EVP_md5()`, `EVP_des_ede3_cbc()`), and algorithms
+  chosen **by name** in string literals: `EVP_MD_fetch(NULL, "SHA1", NULL)`,
+  `EVP_PKEY_Q_keygen(NULL, NULL, "ML-KEM-768")`,
+  `SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768:X25519")`
+- mbedTLS (legacy and PSA Crypto), wolfSSL, libsodium, Apple CommonCrypto,
+  liboqs, BSD `MD5Init`/`SHA1Init`, SUPERCOP/NaCl names used by OpenSSH
+
+Comments, string literals, C++ raw strings and digit separators are lexed
+properly, so `// MD5_Init()` or `"RSA_new()"` are not reported, and short
+names such as `MD5` only count when called (`MD5(...)`, not `enum { MD5 }`).
+OpenSSL cipher strings understand negation: `"HIGH:!MD5:!RC4"` disables MD5
+and RC4 and is not a finding.
+
+**Binaries** (ELF64, Mach-O 64-bit, Universal/Fat) through their symbol
+tables, without `<elf.h>` or `<mach-o/loader.h>`, so a Linux `.so` can be
+audited on a Mac and vice versa. By default only **imported** symbols are
+reported (the binary *uses* `RSA_public_encrypt`); `--include-exports` also
+lists what it *implements*, which is what you want when auditing a crypto
+library or a statically linked binary.
+
+## Output formats
+
+| Flag | Format | Use |
+|---|---|---|
+| *(none)* | `file:line:col` text | Terminals, editors, `grep` |
+| `--json` | Flat JSON report | Scripts, dashboards |
+| `--cbom` | OWASP CycloneDX 1.6 CBOM | Crypto inventory, compliance, Dependency-Track |
+| `--sarif` | SARIF 2.1.0 | GitHub code scanning, IDEs |
+
+CBOM and SARIF output is validated against the official JSON schemas in CI.
+
+## CI exit codes and policy
+
+| Exit | Meaning |
+|---|---|
+| 0 | No finding at or above the `--fail-on` tier (default `signature`, i.e. any vulnerable finding) |
+| 1 | Vulnerable cryptography found |
+| 2 | Usage or I/O error |
+
+`--fail-on broken` lets a team block only on classically broken crypto while
+it plans the post-quantum migration. PQC-ready findings never fail a build.
+
+### Ignoring paths
+
+A `.ianusignore` in the working directory (or `--ignore-file FILE`) takes
+`.gitignore`-style patterns, matched relative to each scanned root:
+
+```gitignore
+third_party/
+**/tests/**
+*.pb.c
+!third_party/our_fork/
+```
+
+## Results on real projects
+
+On curl, nginx, OpenSSH, Redis, Git and PostgreSQL (3.5 M lines in total),
+ianus runs at about 4 M lines/s on one core, and 82 % of its findings are
+real call sites (the rest are declarations and macro aliases). It correctly
+picks out OpenSSH's hybrid `mlkem768x25519` key exchange next to the
+classical algorithms kept for compatibility. Full write-up, including the
+false positives and blind spots: [docs/real-world-scans.md](docs/real-world-scans.md).
+
+## How it works
+
+```
+                    +--> lexer (comments, literals, raw strings, pp-numbers)
+ file --> detect ---|        |-- identifier --> rule table (150+ rules)
+                    |        '-- dispatch API --> string-literal algorithm names
+                    '--> ELF64 / Mach-O / Fat symbol tables --> rule table
+                                         |
+             findings --> text | JSON | CycloneDX 1.6 | SARIF 2.1.0
+```
+
+- **One pass, zero copies.** The lexer walks each buffer once using
+  `(pointer, length)` slices. No regex, no AST, no allocation per token, and it
+  never relies on a NUL terminator, so binary junk in a "source" file is safe.
+- **Hostile input is the default assumption.** Every offset read from a binary
+  is range-checked before use, lookahead is bounded, and the whole parser is
+  fuzzed with libFuzzer under ASan and UBSan in CI.
+- **Portable C99 + POSIX.1-2008.** Builds warning-free with `-Wall -Wextra
+  -Wconversion -pedantic -Werror` on GCC and Clang, Linux and macOS.
+
+## Limitations
+
+ianus is a fast lexical scanner, not a data-flow analyser. It will miss an
+algorithm that is chosen through a variable or a config file, home-grown
+implementations with unusual names, and names assembled with macro token
+pasting. It reports where an algorithm is *referenced*; deciding whether a
+given SHA-1 is security-relevant (an HMAC, a cache key, a protocol
+requirement) remains a human call. It is meant to give you the map, fast and
+in CI, not to replace a review.
+
+## Development
+
+```sh
+make test      # unit tests under ASan + UBSan
+make e2e       # CLI end-to-end tests
+make fuzz && ./fuzz_ianus -max_total_time=60 examples   # clang + libFuzzer
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for adding detection rules and
+[CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## License
 
-GNU Affero General Public License v3.0 (`AGPL-3.0-only`). See `LICENSE`.
+GNU Affero General Public License v3.0 only. See [LICENSE](LICENSE).

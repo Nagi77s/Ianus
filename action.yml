@@ -1,0 +1,66 @@
+name: 'ianus PQC scan'
+description: 'Find classical and quantum-vulnerable cryptography in C/C++ code and binaries; report to GitHub code scanning and emit a CycloneDX CBOM.'
+author: 'Ferdinando Giordano'
+branding:
+  icon: 'shield'
+  color: 'purple'
+
+inputs:
+  path:
+    description: 'Space-separated files or directories to scan.'
+    default: '.'
+  fail-on:
+    description: 'Lowest tier that fails the job: broken | hndl | signature | never.'
+    default: 'signature'
+  upload-sarif:
+    description: 'Upload results to GitHub code scanning (needs security-events: write).'
+    default: 'true'
+  cbom-file:
+    description: 'Where to write the CycloneDX 1.6 CBOM.'
+    default: 'ianus-cbom.cdx.json'
+
+outputs:
+  sarif-file:
+    description: 'Path of the SARIF report.'
+    value: ${{ steps.scan.outputs.sarif-file }}
+  cbom-file:
+    description: 'Path of the CycloneDX CBOM.'
+    value: ${{ inputs.cbom-file }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Build ianus
+      shell: bash
+      # No -Werror here: a newer compiler on the user's runner must not break their job.
+      run: make -C "${{ github.action_path }}" ianus CC=cc WARN="-std=c99 -Wall"
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        IANUS: ${{ github.action_path }}/ianus
+        SCAN_PATHS: ${{ inputs.path }}
+        CBOM_FILE: ${{ inputs.cbom-file }}
+      run: |
+        # shellcheck disable=SC2086
+        "$IANUS" --sarif --fail-on never $SCAN_PATHS > ianus.sarif
+        "$IANUS" --cbom  --fail-on never $SCAN_PATHS > "$CBOM_FILE"
+        echo "sarif-file=ianus.sarif" >> "$GITHUB_OUTPUT"
+
+    - name: Upload SARIF to code scanning
+      if: ${{ inputs.upload-sarif == 'true' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ianus.sarif
+        category: ianus
+
+    - name: Enforce policy
+      shell: bash
+      env:
+        IANUS: ${{ github.action_path }}/ianus
+        SCAN_PATHS: ${{ inputs.path }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        # shellcheck disable=SC2086
+        "$IANUS" --fail-on "$FAIL_ON" $SCAN_PATHS

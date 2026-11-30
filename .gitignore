@@ -10,3 +10,8 @@ fuzz_ianus
 .vscode/
 cbom.json
 *.cdx.json
+
+# Generated reports
+*.sarif
+corpus/
+crash-*

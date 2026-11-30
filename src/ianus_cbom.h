@@ -1,29 +1,18 @@
 /*
- * ianus_cbom.h - Emitter JSON conforme allo standard OWASP CycloneDX 1.6 CBOM.
+ * ianus_cbom.h - OWASP CycloneDX 1.6 Cryptography Bill of Materials writer.
  *
- * Scelte architetturali (stile antirez):
- * 1. Serializzazione streaming su FILE* senza DOM in memoria:
- *    Costruire un albero JSON (come cJSON) raddoppierebbe le allocazioni solo
- *    per poi stamparlo e liberarlo. Scrivere direttamente su FILE* mantiene
- *    zero dipendenze, consumo di memoria O(1) e funziona sia con stdout che
- *    con tmpfile() negli unit test.
- * 2. Deduplicazione per algoritmo senza hash table:
- *    Nel CBOM CycloneDX ogni primitiva crittografica (es. "MD5") è un singolo
- *    componente `cryptographic-asset` che aggrega tutte le sue posizioni in
- *    `evidence.occurrences[]`. Poiché il numero di algoritmi distinti U è
- *    piccolo (~25-30), una tabella lineare sullo stack (128 slot) evita del
- *    tutto malloc/hash table mantenendo costo O(U * F) = lineare in F.
- * 3. UUIDv4 RFC 4122 da /dev/urandom senza libuuid:
- *    16 byte da /dev/urandom bastano per un `serialNumber` crittograficamente
- *    casuale. In sandbox senza /dev/urandom degrada su un mix FNV-1a di
- *    time() + getpid() + indirizzo di stack (mai rand(), che non è seedato).
- * 4. Rigore su OID e coordinate binarie:
- *    - Emettiamo `"oid"` solo per algoritmi con OID X.509/IETF/NIST univoco;
- *      per famiglie multi-parametro ("ML-KEM") o gruppi ibridi TLS IANA
- *      ("X25519MLKEM768", codepoint 0x11EC) lo omettiamo invece di inventarlo.
- *    - Lo schema CycloneDX 1.6 impone `evidence.occurrences[].line >= 1`: per i
- *      finding provenienti da binari ELF64/Mach-O (`line == 0`) omettiamo
- *      `"line"` e annotiamo `"binary-symbol=..."` in `additionalContext`.
+ * - Streams straight to a FILE*: no JSON tree is built in memory.
+ * - Each distinct (algorithm, risk tier) becomes one `cryptographic-asset`
+ *   component; every place it was found is listed in evidence.occurrences[].
+ *   The number of distinct algorithms is small (~30), so a fixed 128-slot
+ *   table on the stack replaces a hash map.
+ * - serialNumber is a random RFC 4122 UUIDv4 read from /dev/urandom, with a
+ *   time/pid-seeded xorshift fallback where /dev/urandom is unavailable.
+ * - An `oid` is emitted only where a single well-known OID exists; parameter
+ *   families (ML-KEM) and TLS hybrid group names have none and are left out
+ *   rather than guessed.
+ * - CycloneDX requires occurrences[].line >= 1, so binary findings carry no
+ *   line and are marked through `symbol` and `additionalContext` instead.
  */
 
 #ifndef IANUS_CBOM_H
@@ -38,13 +27,13 @@
 
 typedef struct {
     const char *algorithm;
-    const char *primitive;      /* Enum CycloneDX 1.6 algorithmProperties.primitive */
-    const char *oid;            /* NULL se famiglia parametrica o codice IANA TLS */
+    const char *primitive;      /* CycloneDX 1.6 algorithmProperties.primitive */
+    const char *oid;            /* NULL when no single OID applies */
     int classicalBits;          /* classicalSecurityLevel */
     int nistQuantumLevel;       /* nistQuantumSecurityLevel (0, 1, 3, 5) */
 } CbomAlgoMeta;
 
-/* Tabella statica dei metadati crittografici standard (OID verificati + livelli NIST). */
+/* Algorithm metadata: OIDs and NIST quantum security categories. */
 static const CbomAlgoMeta cbomAlgoTable[] = {
     /* Broken classic */
     { "MD5",              "hash",          "1.2.840.113549.2.5",   0, 0 },
@@ -60,12 +49,14 @@ static const CbomAlgoMeta cbomAlgoTable[] = {
     { "RSA",              "pke",           "1.2.840.113549.1.1.1",112, 0 },
     { "DH",               "key-agree",     "1.2.840.113549.1.3.1",112, 0 },
     { "ECDH",             "key-agree",     "1.2.840.10045.2.1",   128, 0 },
+    { "ECC",              "other",         "1.2.840.10045.2.1",   128, 0 },
     { "ECDH-P256",        "key-agree",     "1.2.840.10045.3.1.7", 128, 0 },
     { "ECDH-P384",        "key-agree",     "1.3.132.0.34",        192, 0 },
     { "X25519",           "key-agree",     "1.3.101.110",         128, 0 },
     { "X448",             "key-agree",     "1.3.101.111",         224, 0 },
 
     /* Quantum-vulnerable digital signatures */
+    { "RSA-SIG",          "signature",     "1.2.840.113549.1.1.11",112, 0 },
     { "ECDSA",            "signature",     "1.2.840.10045.4.3.2", 128, 0 },
     { "Ed25519",          "signature",     "1.3.101.112",         128, 0 },
     { "Ed448",            "signature",     "1.3.101.113",         224, 0 },
@@ -142,7 +133,7 @@ static void cbomGenerateUuidV4(char out[48]) {
     }
 
     if (!filled) {
-        /* Fallback deterministico ma non-collidente su ambienti senza /dev/urandom */
+        /* no /dev/urandom (some sandboxes): seed an xorshift from time and pid */
         uint64_t seed = (uint64_t)time(NULL) ^
                         ((uint64_t)getpid() << 32) ^
                         (uint64_t)(uintptr_t)out;
@@ -154,7 +145,7 @@ static void cbomGenerateUuidV4(char out[48]) {
         }
     }
 
-    /* Imposta versione 4 e variante RFC 4122 (10xxxxxx) */
+    /* version 4, RFC 4122 variant (10xxxxxx) */
     b[6] = (uint8_t)((b[6] & 0x0Fu) | 0x40u);
     b[8] = (uint8_t)((b[8] & 0x3Fu) | 0x80u);
 
@@ -174,11 +165,7 @@ static void cbomFormatUtcTimestamp(char out[32]) {
     }
 }
 
-/*
- * Emette un documento CycloneDX 1.6 CBOM completo su `out`.
- * Ogni coppia unica (algorithm, risk) produce un componente `cryptographic-asset`
- * con tutte le occorrenze aggregate in `evidence.occurrences[]`.
- */
+/* Writes a complete CycloneDX 1.6 CBOM document to `out`. */
 static void ianusCbomWrite(FILE *out, const FindingList *list, size_t filesScanned) {
     char uuid[48];
     char timestamp[32];
@@ -225,7 +212,7 @@ static void ianusCbomWrite(FILE *out, const FindingList *list, size_t filesScann
                 break;
             }
         }
-        /* Fallback di sicurezza se un futuro ruleset superasse 128 algoritmi unici */
+        /* slower path if a future rule set ever exceeds 128 distinct algorithms */
         if (!alreadyEmitted && seenCount == 128u) {
             for (size_t j = 0; j < i; j++) {
                 if (list->items[j].rule->risk == baseRule->risk &&
@@ -282,20 +269,20 @@ static void ianusCbomWrite(FILE *out, const FindingList *list, size_t filesScann
             fprintf(out, "          {\n");
             fprintf(out, "            \"location\": ");
             cbomWriteJsonStr(out, f->file);
-            if (f->line > 0) {
-                fprintf(out, ",\n            \"line\": %zu,\n", f->line);
-                fprintf(out, "            \"additionalContext\": ");
-                char ctx[256];
-                snprintf(ctx, sizeof(ctx), "symbol=%s;column=%zu", f->rule->symbol, f->col);
-                cbomWriteJsonStr(out, ctx);
-                fprintf(out, "\n          }");
-            } else {
-                fprintf(out, ",\n            \"additionalContext\": ");
-                char ctx[256];
-                snprintf(ctx, sizeof(ctx), "binary-symbol=%s", f->rule->symbol);
-                cbomWriteJsonStr(out, ctx);
-                fprintf(out, "\n          }");
+            if (f->kind == FINDING_SOURCE && f->line > 0) {
+                fprintf(out, ",\n            \"line\": %zu", f->line);
             }
+            fprintf(out, ",\n            \"symbol\": ");
+            cbomWriteJsonStr(out, f->rule->symbol);
+            fprintf(out, ",\n            \"additionalContext\": ");
+            char ctx[64];
+            if (f->kind == FINDING_SOURCE) {
+                snprintf(ctx, sizeof(ctx), "source;column=%zu", f->col);
+            } else {
+                snprintf(ctx, sizeof(ctx), "%s", findingKindToString(f->kind));
+            }
+            cbomWriteJsonStr(out, ctx);
+            fprintf(out, "\n          }");
         }
         fprintf(out, "\n        ]\n");
         fprintf(out, "      },\n");

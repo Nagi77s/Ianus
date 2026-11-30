@@ -1,6 +1,7 @@
 /*
- * Harness libFuzzer per il lexer C e i parser binari ELF64/Mach-O di ianus.
- * Verifica memory safety (ASan/UBSan) e invarianti strutturali su input casuali.
+ * libFuzzer harness for the source lexer and the ELF64 / Mach-O parsers.
+ * Build: make fuzz   Run: ./fuzz_ianus -max_total_time=60 fuzz/corpus
+ * ASan/UBSan catch memory errors; the loop below checks structural invariants.
  */
 
 #define IANUS_NO_MAIN
@@ -8,8 +9,9 @@
 #include "../src/ianus.c"
 
 static void fuzzBinSymbol(const char *sym, size_t symLen,
-                          IanusBinFormat fmt, void *userdata) {
+                          IanusBinFormat fmt, int isImport, void *userdata) {
     (void)fmt;
+    (void)isImport;
     FindingList *out = (FindingList *)userdata;
     const CryptoRule *rule = matchRule(sym, symLen);
     if (rule != NULL) {
@@ -27,8 +29,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         scanBuffer((const char *)data, size, "fuzz.c", &findings);
     }
 
-    /* Invarianti strutturali: file e rule non-NULL; coordinate (0,0) per binari
-     * oppure (>=1, >=1) per file sorgente. */
+    /* Invariants: non-NULL file and rule; binaries report (0,0), sources (>=1,>=1). */
     for (size_t i = 0; i < findings.count; i++) {
         const Finding *f = &findings.items[i];
         if (f->file == NULL || f->rule == NULL ||

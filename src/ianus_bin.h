@@ -1,5 +1,16 @@
 /*
- * ianus_bin.h - Zero-dependency, bounds-checked ELF64 & Mach-O 64-bit symbol scanner.
+ * ianus_bin.h - zero-dependency, bounds-checked symbol table reader for
+ * ELF64, Mach-O 64-bit and Universal (Fat) binaries.
+ *
+ * Every offset read from the file is validated with bin_range_ok() before it
+ * is dereferenced, and all integers are decoded with explicit endianness, so
+ * Linux binaries can be inspected on macOS and vice versa. No <elf.h> or
+ * <mach-o/loader.h> is needed.
+ *
+ * For each named symbol the callback receives `isImport`:
+ *   1  undefined symbol (ELF st_shndx == SHN_UNDEF, Mach-O N_UNDF): the
+ *      binary calls this function from another library
+ *   0  defined symbol: the binary implements it
  */
 #ifndef IANUS_BIN_H
 #define IANUS_BIN_H
@@ -16,7 +27,7 @@ typedef enum {
 } IanusBinFormat;
 
 typedef void (*ianus_sym_cb)(const char *sym, size_t sym_len,
-                             IanusBinFormat fmt, void *userdata);
+                             IanusBinFormat fmt, int isImport, void *userdata);
 
 static int bin_range_ok(size_t total, uint64_t off, uint64_t need) {
     if (off > (uint64_t)total) return 0;
@@ -59,6 +70,8 @@ static IanusBinFormat ianus_bin_detect(const uint8_t *buf, size_t len) {
     }
 
     if (len >= 8 && bin_u32(buf, 1) == 0xCAFEBABEu) {
+        /* Java .class files share the CAFEBABE magic; their next word is a
+         * version number (>= 45), while Fat headers hold a small arch count. */
         uint32_t nfat = bin_u32(buf + 4, 1);
         if (nfat >= 1u && nfat <= 16u) return IANUS_BIN_MACHO_FAT;
     }
@@ -84,7 +97,7 @@ static int bin_scan_elf64(const uint8_t *buf, size_t len,
     for (uint16_t i = 0; i < shnum; i++) {
         const uint8_t *sh = buf + (size_t)shoff + (size_t)i * (size_t)shentsize;
         uint32_t sh_type = bin_u32(sh + 4, be);
-        if (sh_type != 2u && sh_type != 11u) continue;
+        if (sh_type != 2u && sh_type != 11u) continue;   /* SHT_SYMTAB / SHT_DYNSYM */
 
         uint64_t sym_off     = bin_u64(sh + 24, be);
         uint64_t sym_size    = bin_u64(sh + 32, be);
@@ -108,6 +121,7 @@ static int bin_scan_elf64(const uint8_t *buf, size_t len,
         for (uint64_t j = 0; j < nsyms; j++) {
             const uint8_t *sym = buf + (size_t)sym_off + (size_t)(j * sym_entsize);
             uint32_t st_name = bin_u32(sym, be);
+            uint16_t st_shndx = bin_u16(sym + 6, be);   /* 0 = SHN_UNDEF */
             if (st_name == 0 || (uint64_t)st_name >= str_size) continue;
 
             const uint8_t *s = strtab + (size_t)st_name;
@@ -119,7 +133,7 @@ static int bin_scan_elf64(const uint8_t *buf, size_t len,
             const uint8_t *at = (const uint8_t *)memchr(s, '@', slen);
             if (at) slen = (size_t)(at - s);
 
-            if (slen > 0) cb((const char *)s, slen, IANUS_BIN_ELF64, ud);
+            if (slen > 0) cb((const char *)s, slen, IANUS_BIN_ELF64, st_shndx == 0u, ud);
         }
     }
     return 1;
@@ -168,7 +182,8 @@ static int bin_scan_macho64(const uint8_t *buf, size_t len,
                     uint32_t n_strx = bin_u32(nl, be);
                     uint8_t  n_type = nl[4];
 
-                    if ((n_type & 0xE0u) != 0) continue;
+                    if ((n_type & 0xE0u) != 0) continue;          /* N_STAB: debug entry */
+                    int isImport = (n_type & 0x0Eu) == 0u;         /* N_TYPE == N_UNDF */
                     if (n_strx == 0 || n_strx >= strsize) continue;
 
                     const uint8_t *s = strtab + (size_t)n_strx;
@@ -181,7 +196,7 @@ static int bin_scan_macho64(const uint8_t *buf, size_t len,
                         s++;
                         slen--;
                     }
-                    if (slen > 0) cb((const char *)s, slen, IANUS_BIN_MACHO64, ud);
+                    if (slen > 0) cb((const char *)s, slen, IANUS_BIN_MACHO64, isImport, ud);
                 }
             }
         }

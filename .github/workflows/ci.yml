@@ -18,4 +18,8 @@ jobs:
         run: |
           make test
           make
-          ./ianus --json examples/ ; test $? -eq 1
+          set +e
+          ./ianus --json examples/
+          rc=$?
+          set -e
+          test "$rc" -eq 1

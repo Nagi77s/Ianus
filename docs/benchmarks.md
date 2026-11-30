@@ -8,8 +8,8 @@ OpenSSH, Redis, Git and PostgreSQL, 3.5 million lines of C in total.
 **Summary.** ianus runs as fast as GNU grep (0.50 s vs 0.47 s for all six
 projects) while reporting a third as many lines, because about two thirds of
 what grep reports is noise (comments, log messages, enum values) and grep finds
-nothing in code that ianus misses. ripgrep is 3.7× faster than both, with the
-same noise. Semgrep understands code structure, but it is ~100× slower, uses
+nothing in code that ianus misses. ripgrep is 3.4–3.7× faster than both, with
+the same noise. Semgrep understands code structure, but it is ~100× slower, uses
 ~85× more memory, and loses findings in files it cannot fully parse, including
 five real `EVP_sha1()` calls in nginx. ianus has the smallest memory footprint
 of the four.

@@ -1,25 +1,26 @@
 # Scanning six well-known C projects
 
-This page records what ianus 1.1.0 reports on six widely deployed C code bases,
+This page records what ianus reports on six widely deployed C code bases,
 how fast it runs, and how many of the findings hold up under manual review.
 The goal is not to criticise these projects (most of the hits are deliberate,
 protocol-mandated or already behind a migration plan) but to show what the
 tool does, and does not, see on real code.
 
 Scans were run on 2026-11-30 against the default branch, shallow clones, one
-core, `ianus --json --no-ignore <dir>`.
+core, `ianus --json --no-ignore <dir>`. Findings are from ianus 1.1.0 and are
+identical in 1.2.0; times are ianus 1.2.0, median of five runs from the
+[benchmark](benchmarks.md).
 
 | Project | Commit | C/C++ LOC | Files scanned | Time | Findings | Broken | HNDL | Signature | PQC-ready |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| curl | `bd9871a` | 304 k | 1 082 | 0.08 s | 16 | 11 | 3 | 2 | 0 |
-| nginx | `e76b674` | 259 k | 411 | 0.06 s | 13 | 8 | 3 | 2 | 0 |
-| OpenSSH portable | `7eb0ba1` | 205 k | 450 | 0.05 s | 93 | 30 | 37 | 13 | 13 |
-| Redis | `8a5b627` | 433 k | 856 | 0.13 s | 28 | 28 | 0 | 0 | 0 |
-| Git | `86e79b2` | 448 k | 990 | 0.14 s | 10 | 10 | 0 | 0 | 0 |
-| PostgreSQL | `e6671a7` | 1 816 k | 2 567 | 0.45 s | 10 | 10 | 0 | 0 | 0 |
+| curl | `bd9871a` | 304 k | 1 082 | 0.06 s | 16 | 11 | 3 | 2 | 0 |
+| nginx | `e76b674` | 259 k | 411 | 0.04 s | 13 | 8 | 3 | 2 | 0 |
+| OpenSSH portable | `7eb0ba1` | 205 k | 450 | 0.03 s | 93 | 30 | 37 | 13 | 13 |
+| Redis | `8a5b627` | 433 k | 856 | 0.08 s | 28 | 28 | 0 | 0 | 0 |
+| Git | `86e79b2` | 448 k | 990 | 0.09 s | 10 | 10 | 0 | 0 | 0 |
+| PostgreSQL | `e6671a7` | 1 816 k | 2 567 | 0.22 s | 10 | 10 | 0 | 0 | 0 |
 
-Throughput is about 6.9 million lines per second on a single core with
-ianus 1.2 (median of five runs, see [benchmarks](benchmarks.md)), so the scanner adds nothing
+Throughput is about 6.9 million lines per second on a single core, so the scanner adds nothing
 noticeable to a CI job.
 
 ## What was found

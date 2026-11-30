@@ -1,5 +1,5 @@
 name: 'ianus PQC scan'
-description: 'Find classical and quantum-vulnerable cryptography in C/C++ code and binaries; report to GitHub code scanning and emit a CycloneDX CBOM.'
+description: 'Find quantum-vulnerable crypto in C/C++ code and binaries; report to GitHub code scanning and emit a CycloneDX CBOM.'
 author: 'Ferdinando Giordano'
 branding:
   icon: 'shield'

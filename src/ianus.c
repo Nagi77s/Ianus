@@ -29,7 +29,7 @@
 #include <sys/stat.h>
 #endif
 
-#define IANUS_VERSION   "1.1.0"
+#define IANUS_VERSION   "1.1.1"
 #include "ianus_bin.h"
 #define MAX_FILE_SIZE   (64UL * 1024UL * 1024UL) /* skip files larger than 64 MiB */
 #define MAX_DIR_DEPTH   128

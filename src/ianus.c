@@ -56,7 +56,7 @@
 #include <sys/stat.h>
 #endif
 
-#define IANUS_VERSION   "0.2.0"
+#define IANUS_VERSION   "0.3.0"
 #include "ianus_bin.h"
 #define MAX_FILE_SIZE   (64UL * 1024UL * 1024UL) /* Limite 64 MiB: evita OOM su file enormi */
 #define MAX_DIR_DEPTH   128                      /* Limite ricorsione: protegge lo Stack */
@@ -79,7 +79,8 @@
 typedef enum {
     RISK_BROKEN_CLASSIC = 0,
     RISK_HNDL_CRITICAL  = 1,
-    RISK_QUANTUM_SIG    = 2
+    RISK_QUANTUM_SIG    = 2,
+    RISK_PQC_READY      = 3
 } RiskTier;
 
 typedef struct {
@@ -126,6 +127,47 @@ static const CryptoRule rules[] = {
     RULE("CC_MD5",               "MD5",      RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256 or CryptoKit SHA256"),
     RULE("CC_MD5_Init",          "MD5",      RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256_Init or CryptoKit SHA256"),
     RULE("CC_SHA1",              "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256 or CryptoKit SHA256"),
+    /* mbedTLS (embedded / IoT) */
+    RULE("mbedtls_md5_init",            "MD5",           RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_sha256_* or PSA Crypto PSA_ALG_SHA_256"),
+    RULE("mbedtls_md5_starts",          "MD5",           RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_sha256_* or PSA Crypto PSA_ALG_SHA_256"),
+    RULE("mbedtls_md5",                 "MD5",           RISK_BROKEN_CLASSIC, 1, "Migrate to mbedtls_sha256_* or PSA Crypto PSA_ALG_SHA_256"),
+    RULE("mbedtls_sha1_init",           "SHA-1",         RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_sha256_* or PSA Crypto PSA_ALG_SHA_256"),
+    RULE("mbedtls_sha1_starts",         "SHA-1",         RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_sha256_* or PSA Crypto PSA_ALG_SHA_256"),
+    RULE("mbedtls_sha1",                "SHA-1",         RISK_BROKEN_CLASSIC, 1, "Migrate to mbedtls_sha256_* or PSA Crypto PSA_ALG_SHA_256"),
+    RULE("mbedtls_des_init",            "DES",           RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_gcm_* (AES-256-GCM) or PSA Crypto"),
+    RULE("mbedtls_des3_crypt_ecb",      "3DES",          RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_gcm_* (AES-256-GCM) or PSA Crypto"),
+    RULE("mbedtls_des3_crypt_cbc",      "3DES",          RISK_BROKEN_CLASSIC, 0, "Migrate to mbedtls_gcm_* (AES-256-GCM) or PSA Crypto"),
+    RULE("mbedtls_arc4_setup",          "RC4",           RISK_BROKEN_CLASSIC, 0, "Replace ARC4 with AES-256-GCM or ChaCha20-Poly1305"),
+    RULE("mbedtls_rsa_init",            "RSA",           RISK_HNDL_CRITICAL,  0, "Migrate RSA key transport to hybrid ML-KEM (FIPS 203)"),
+    RULE("mbedtls_rsa_pkcs1_encrypt",   "RSA",           RISK_HNDL_CRITICAL,  0, "Migrate RSA key transport to hybrid ML-KEM (FIPS 203)"),
+    RULE("mbedtls_ecdh_gen_public",     "ECDH",          RISK_HNDL_CRITICAL,  0, "Migrate ECDH key exchange to hybrid ML-KEM (FIPS 203)"),
+    RULE("mbedtls_ecdh_compute_shared", "ECDH",          RISK_HNDL_CRITICAL,  0, "Migrate ECDH key exchange to hybrid ML-KEM (FIPS 203)"),
+    RULE("mbedtls_dhm_make_public",     "DH",            RISK_HNDL_CRITICAL,  0, "Migrate DH key exchange to hybrid ML-KEM (FIPS 203)"),
+    RULE("mbedtls_ecdsa_sign",          "ECDSA",         RISK_QUANTUM_SIG,    0, "Plan signature migration to NIST FIPS 204 ML-DSA"),
+    RULE("mbedtls_ecdsa_write_signature","ECDSA",        RISK_QUANTUM_SIG,    0, "Plan signature migration to NIST FIPS 204 ML-DSA"),
+
+    /* libsodium (classically strong X25519/Ed25519, exposed to HNDL / Shor) */
+    RULE("crypto_box_keypair",          "X25519",        RISK_HNDL_CRITICAL,  0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
+    RULE("crypto_box_easy",             "X25519",        RISK_HNDL_CRITICAL,  0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
+    RULE("crypto_box_seal",             "X25519",        RISK_HNDL_CRITICAL,  0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
+    RULE("crypto_scalarmult",           "X25519",        RISK_HNDL_CRITICAL,  0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
+    RULE("crypto_kx_keypair",           "X25519",        RISK_HNDL_CRITICAL,  0, "Classically strong X25519, but exposed to HNDL; wrap with hybrid ML-KEM-768"),
+    RULE("crypto_sign_keypair",         "Ed25519",       RISK_QUANTUM_SIG,    0, "Classically strong Ed25519, but vulnerable to Shor's algorithm; plan ML-DSA migration"),
+    RULE("crypto_sign_detached",        "Ed25519",       RISK_QUANTUM_SIG,    0, "Classically strong Ed25519, but vulnerable to Shor's algorithm; plan ML-DSA migration"),
+    RULE("crypto_sign",                 "Ed25519",       RISK_QUANTUM_SIG,    1, "Classically strong Ed25519, but vulnerable to Shor's algorithm; plan ML-DSA migration"),
+
+    /* wolfSSL / wolfCrypt & liboqs (incluso PQC nativo) */
+    RULE("wc_InitMd5",                  "MD5",           RISK_BROKEN_CLASSIC, 0, "Migrate to wc_InitSha256 / wc_InitSha3_256"),
+    RULE("wc_InitSha",                  "SHA-1",         RISK_BROKEN_CLASSIC, 0, "Migrate to wc_InitSha256 / wc_InitSha3_256"),
+    RULE("wc_RsaPublicEncrypt",         "RSA",           RISK_HNDL_CRITICAL,  0, "Migrate RSA encryption to hybrid ML-KEM (wolfSSL ML-KEM)"),
+    RULE("wc_ecc_sign_hash",            "ECDSA",         RISK_QUANTUM_SIG,    0, "Plan signature migration to wolfSSL ML-DSA (FIPS 204)"),
+    RULE("wc_ed25519_sign_msg",         "Ed25519",       RISK_QUANTUM_SIG,    0, "Plan signature migration to wolfSSL ML-DSA (FIPS 204)"),
+    RULE("wc_MlKemKey_Init",            "ML-KEM",        RISK_PQC_READY,      0, "Post-quantum KEM compliant with NIST FIPS 203"),
+    RULE("wc_MlKemKey_Encapsulate",     "ML-KEM",        RISK_PQC_READY,      0, "Post-quantum KEM compliant with NIST FIPS 203"),
+    RULE("wc_dilithium_sign_msg",       "ML-DSA",        RISK_PQC_READY,      0, "Post-quantum signature compliant with NIST FIPS 204"),
+    RULE("OQS_KEM_encaps",              "ML-KEM",        RISK_PQC_READY,      0, "Post-quantum KEM via liboqs (verify NIST FIPS 203 parameter set)"),
+    RULE("OQS_SIG_sign",                "ML-DSA/SLH-DSA",RISK_PQC_READY,      0, "Post-quantum signature via liboqs (verify FIPS 204/205 parameter set)"),
+
     RULE("CC_SHA1_Init",         "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Migrate to CC_SHA256_Init or CryptoKit SHA256"),
     RULE("EVP_sha1",             "SHA-1",    RISK_BROKEN_CLASSIC, 0, "Replace EVP_sha1() with EVP_sha256() or EVP_sha3_256()"),
     RULE("DES_set_key",          "DES",      RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM via EVP_aes_256_gcm()"),
@@ -268,6 +310,8 @@ static const CryptoRule *matchRule(const char *tok, size_t tokLen) {
 /* Lookahead leggero per simboli ambigui (es. MD5, SHA1, RC4): verifica se il
  * primo carattere non-whitespace dopo il simbolo è '(', distinguendo una vera
  * chiamata di funzione da un valore di enum o una variabile locale. */
+#include "ianus_dispatch.h"
+
 static int isFollowedByParen(const char *buf, size_t len, size_t pos) {
     while (pos < len && (buf[pos] == ' '  || buf[pos] == '\t' ||
                          buf[pos] == '\r' || buf[pos] == '\n')) {
@@ -393,6 +437,11 @@ void scanBuffer(const char *buf, size_t len, const char *filename, FindingList *
                 if (!rule->requireCall || isFollowedByParen(buf, len, i)) {
                     findingListPush(out, filename, line, col, rule);
                 }
+            }
+            const DispatchApi *disp = matchDispatchApi(buf + start, i - start);
+            if (disp != NULL) {
+                scanDispatchCallArgs(buf, len, i, line, col + (i - start),
+                                     disp->kind, filename, out);
             }
             continue;
         }
@@ -628,6 +677,13 @@ static int scanPath(const char *path, int depth, FindingList *out, size_t *files
 
 /* ======================= 6. Output Formatters & CLI ========================= */
 
+static int hasVulnerableFindings(const FindingList *list) {
+    for (size_t i = 0; i < list->count; i++) {
+        if (list->items[i].rule->risk != RISK_PQC_READY) return 1;
+    }
+    return 0;
+}
+
 #ifndef IANUS_NO_MAIN
 
 static const char *riskTierToString(RiskTier risk) {
@@ -635,21 +691,24 @@ static const char *riskTierToString(RiskTier risk) {
     case RISK_BROKEN_CLASSIC: return "BROKEN-CLASSIC";
     case RISK_HNDL_CRITICAL:  return "HNDL-CRITICAL";
     case RISK_QUANTUM_SIG:    return "QUANTUM-SIGNATURE";
+    case RISK_PQC_READY:      return "PQC-READY";
     }
     return "UNKNOWN";
 }
 
 static void countByRisk(const FindingList *list, size_t *broken,
-                        size_t *hndl, size_t *sig) {
+                        size_t *hndl, size_t *sig, size_t *pqc) {
     *broken = 0;
     *hndl = 0;
     *sig = 0;
+    *pqc = 0;
 
     for (size_t i = 0; i < list->count; i++) {
         switch (list->items[i].rule->risk) {
         case RISK_BROKEN_CLASSIC: (*broken)++; break;
         case RISK_HNDL_CRITICAL:  (*hndl)++;   break;
         case RISK_QUANTUM_SIG:    (*sig)++;    break;
+        case RISK_PQC_READY:      (*pqc)++;    break;
         }
     }
 }
@@ -681,8 +740,8 @@ static void printJsonString(FILE *out, const char *s) {
 }
 
 static void printJson(const FindingList *list, size_t filesScanned) {
-    size_t broken, hndl, sig;
-    countByRisk(list, &broken, &hndl, &sig);
+    size_t broken, hndl, sig, pqc;
+    countByRisk(list, &broken, &hndl, &sig, &pqc);
 
     printf("{\n");
     printf("  \"tool\": \"ianus\",\n");
@@ -692,7 +751,8 @@ static void printJson(const FindingList *list, size_t filesScanned) {
     printf("    \"total_findings\": %zu,\n", list->count);
     printf("    \"broken_classic\": %zu,\n", broken);
     printf("    \"hndl_critical\": %zu,\n", hndl);
-    printf("    \"quantum_signature\": %zu\n", sig);
+    printf("    \"quantum_signature\": %zu,\n", sig);
+    printf("    \"pqc_ready\": %zu\n", pqc);
     printf("  },\n");
     printf("  \"findings\": [\n");
 
@@ -721,8 +781,8 @@ static void printJson(const FindingList *list, size_t filesScanned) {
 }
 
 static void printText(const FindingList *list, size_t filesScanned) {
-    size_t broken, hndl, sig;
-    countByRisk(list, &broken, &hndl, &sig);
+    size_t broken, hndl, sig, pqc;
+    countByRisk(list, &broken, &hndl, &sig, &pqc);
 
     for (size_t i = 0; i < list->count; i++) {
         const Finding *f = &list->items[i];
@@ -734,8 +794,8 @@ static void printText(const FindingList *list, size_t filesScanned) {
     }
 
     printf("\nianus %s: scanned %zu file(s), %zu finding(s) "
-           "[broken-classic: %zu, hndl-critical: %zu, quantum-signature: %zu]\n",
-           IANUS_VERSION, filesScanned, list->count, broken, hndl, sig);
+           "[broken-classic: %zu, hndl-critical: %zu, quantum-signature: %zu, pqc-ready: %zu]\n",
+           IANUS_VERSION, filesScanned, list->count, broken, hndl, sig, pqc);
 }
 
 static void printUsage(FILE *out) {
@@ -810,7 +870,7 @@ int main(int argc, char **argv) {
     }
 
     int exitCode = hadError ? EXIT_IO_ERROR
-                            : (findings.count > 0 ? EXIT_FINDINGS : EXIT_CLEAN);
+                            : (hasVulnerableFindings(&findings) ? EXIT_FINDINGS : EXIT_CLEAN);
 
     findingListFree(&findings);
     free(paths);

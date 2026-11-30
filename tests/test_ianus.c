@@ -372,6 +372,61 @@ static void testBinaryElfAndMacho(void) {
     findingListFree(&badList);
 }
 
+static void testMultiLibraryAndPqcDispatch(void) {
+    const char *opensslCode =
+        "void f(SSL_CTX *ctx) {\n"
+        "  EVP_MD_fetch(NULL, \"MD5\", NULL);\n"
+        "  EVP_PKEY_CTX_new_from_name(NULL, \"RSA\", NULL);\n"
+        "  EVP_PKEY_Q_keygen(NULL, NULL, \"ML-KEM-768\");\n"
+        "  EVP_PKEY_Q_keygen(NULL, NULL, \"ML-DSA-65\");\n"
+        "  SSL_CTX_set_cipher_list(ctx, \"HIGH:!aNULL:!MD5:!RC4\");\n"
+        "  SSL_CTX_set1_groups_list(ctx, \"X25519MLKEM768:X25519\");\n"
+        "  printf(\"MD5 RSA ML-KEM-768\");\n"
+        "}\n";
+
+    FindingList list;
+    findingListInit(&list);
+    scanBuffer(opensslCode, strlen(opensslCode), "evp.c", &list);
+
+    ASSERT_EQ(list.count, 6, "OpenSSL EVP dispatch & hybrid groups count");
+    ASSERT_EQ(list.items[0].rule->risk, RISK_BROKEN_CLASSIC, "EVP_MD_fetch MD5");
+    ASSERT_EQ(list.items[1].rule->risk, RISK_HNDL_CRITICAL,  "EVP RSA");
+    ASSERT_EQ(list.items[2].rule->risk, RISK_PQC_READY,      "EVP ML-KEM-768");
+    ASSERT_EQ(list.items[3].rule->risk, RISK_PQC_READY,      "EVP ML-DSA-65");
+    ASSERT_EQ(list.items[4].rule->risk, RISK_PQC_READY,      "Hybrid X25519MLKEM768");
+    ASSERT_EQ(list.items[5].rule->risk, RISK_HNDL_CRITICAL,  "Standalone X25519");
+    ASSERT_EQ(hasVulnerableFindings(&list), 1, "mixed codebase still has vulnerabilities");
+    findingListFree(&list);
+
+    const char *purePqc =
+        "void pqc(void) {\n"
+        "  EVP_PKEY_Q_keygen(NULL, NULL, \"ML-KEM-1024\");\n"
+        "  wc_MlKemKey_Encapsulate(NULL, NULL, NULL, NULL);\n"
+        "  OQS_SIG_sign(NULL, NULL, NULL, NULL, 0, NULL);\n"
+        "}\n";
+    findingListInit(&list);
+    scanBuffer(purePqc, strlen(purePqc), "pqc_only.c", &list);
+    ASSERT_EQ(list.count, 3, "pure PQC findings recorded in CBOM");
+    ASSERT_EQ(hasVulnerableFindings(&list), 0, "pure PQC codebase must exit 0 in CI");
+    findingListFree(&list);
+
+    const char *multiLib =
+        "void libs(void) {\n"
+        "  mbedtls_md5_starts(NULL);\n"
+        "  crypto_box_easy(NULL, NULL, 0, NULL, NULL, NULL);\n"
+        "  crypto_sign_detached(NULL, NULL, NULL, 0, NULL);\n"
+        "  wc_ecc_sign_hash(NULL, 0, NULL, NULL, NULL, NULL);\n"
+        "}\n";
+    findingListInit(&list);
+    scanBuffer(multiLib, strlen(multiLib), "libs.c", &list);
+    ASSERT_EQ(list.count, 4, "mbedTLS + libsodium + wolfSSL rules");
+    ASSERT_EQ(list.items[0].rule->risk, RISK_BROKEN_CLASSIC, "mbedtls_md5_starts");
+    ASSERT_EQ(list.items[1].rule->risk, RISK_HNDL_CRITICAL,  "libsodium crypto_box_easy");
+    ASSERT_EQ(list.items[2].rule->risk, RISK_QUANTUM_SIG,    "libsodium crypto_sign_detached");
+    ASSERT_EQ(list.items[3].rule->risk, RISK_QUANTUM_SIG,    "wolfSSL wc_ecc_sign_hash");
+    findingListFree(&list);
+}
+
 int main(void) {
     printf("Running ianus v%s unit test suite...\n", IANUS_VERSION);
 
@@ -383,6 +438,7 @@ int main(void) {
     RUN_TEST(testHostileBuffers);
     RUN_TEST(testFilesystemAndSymlinks);
     RUN_TEST(testBinaryElfAndMacho);
+    RUN_TEST(testMultiLibraryAndPqcDispatch);
 
     printf("\nSummary: %d run, %d failed\n", testsRun, testsFailed);
     return (testsFailed == 0) ? 0 : 1;

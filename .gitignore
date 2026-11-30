@@ -15,3 +15,7 @@ cbom.json
 *.sarif
 corpus/
 crash-*
+
+# Benchmark helper binary
+bench/rss
+__pycache__/

@@ -64,7 +64,7 @@ jobs:
       security-events: write      # for code-scanning alerts
     steps:
       - uses: actions/checkout@v4
-      - uses: Nagi77s/Ianus@v1
+      - uses: Nagi77s/Ianus@v1.1.0
         with:
           path: src
           fail-on: broken          # broken | hndl | signature | never

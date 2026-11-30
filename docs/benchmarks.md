@@ -5,12 +5,14 @@ The question an engineer asks first is "why not just grep?", and the second is
 projects from the [real-world report](real-world-scans.md): curl, nginx,
 OpenSSH, Redis, Git and PostgreSQL, 3.5 million lines of C in total.
 
-**Summary.** grep and ripgrep are 2–7× faster than ianus, but about two thirds
-of what they report is noise (comments, log messages, enum values). Semgrep
-understands code structure, but it is ~50× slower, uses ~70× more memory, and
-loses findings in files it cannot fully parse, including five real `EVP_sha1()`
-calls in nginx. ianus sits in between: lexer-level precision at grep-like
-cost, with the smallest memory footprint of the four.
+**Summary.** ianus runs as fast as GNU grep (0.50 s vs 0.47 s for all six
+projects) while reporting a third as many lines, because about two thirds of
+what grep reports is noise (comments, log messages, enum values) and grep finds
+nothing in code that ianus misses. ripgrep is 3.7× faster than both, with the
+same noise. Semgrep understands code structure, but it is ~100× slower, uses
+~85× more memory, and loses findings in files it cannot fully parse, including
+five real `EVP_sha1()` calls in nginx. ianus has the smallest memory footprint
+of the four.
 
 ## Setup
 
@@ -30,34 +32,59 @@ cost, with the smallest memory footprint of the four.
 - Semgrep runs offline with its version check disabled. With the check left
   on, an unreachable network made every Semgrep run about 100 s longer; those
   numbers were discarded.
-- Machine: 2 vCPU Intel Xeon @ 2.1 GHz, Linux. Versions: ianus 1.1.1,
-  GNU grep, ripgrep 15.1.0, Semgrep 1.187.0. Run on 2026-11-30.
+- Output always goes to a pipe. (GNU grep stops at the first match per file
+  when its output is `/dev/null`, which would make it look faster than it is.)
+- Machine: 2 vCPU Intel Xeon @ 2.1 GHz, Linux. Versions: ianus 1.2.0,
+  GNU grep 3.11, ripgrep 15.1.0, Semgrep 1.187.0. Run on 2026-11-30.
 
 ## Speed and memory
 
 | Tool | Total time, 6 projects | Throughput | Peak memory | Lines reported |
 |---|---:|---:|---:|---:|
-| ripgrep | 0.13 s | 26 M lines/s | 6.5–6.7 MiB | 480 |
+| ripgrep | 0.14 s | 25 M lines/s | 6.4–6.6 MiB | 480 |
 | grep | 0.47 s | 7.4 M lines/s | 3.7–4.3 MiB | 480 |
-| **ianus** | **0.95 s** | **3.7 M lines/s** | **1.9–2.7 MiB** | **170** |
-| Semgrep | 47.1 s | 0.07 M lines/s | 141–218 MiB | 97 |
+| **ianus** | **0.50 s** | **6.9 M lines/s** | **1.9–2.7 MiB** | **170** |
+| Semgrep | 49.2 s | 0.07 M lines/s | 141–228 MiB | 97 |
 
 Per project (median seconds):
 
 | Project | LOC | ianus | grep | ripgrep | Semgrep |
 |---|---:|---:|---:|---:|---:|
-| curl | 304 k | 0.13 | 0.05 | 0.02 | 6.8 |
-| nginx | 259 k | 0.07 | 0.03 | 0.01 | 4.8 |
-| OpenSSH | 205 k | 0.06 | 0.03 | 0.01 | 7.3 |
-| Redis | 433 k | 0.14 | 0.07 | 0.02 | 7.4 |
-| Git | 448 k | 0.15 | 0.06 | 0.02 | 12.6 |
-| PostgreSQL | 1 816 k | 0.40 | 0.23 | 0.05 | 8.4 |
+| curl | 304 k | 0.057 | 0.048 | 0.022 | 6.4 |
+| nginx | 259 k | 0.035 | 0.032 | 0.012 | 4.3 |
+| OpenSSH | 205 k | 0.028 | 0.030 | 0.013 | 7.7 |
+| Redis | 433 k | 0.076 | 0.073 | 0.018 | 7.8 |
+| Git | 448 k | 0.086 | 0.073 | 0.026 | 14.0 |
+| PostgreSQL | 1 816 k | 0.217 | 0.212 | 0.045 | 9.1 |
 
-ripgrep and grep win on raw speed: they search bytes with highly optimised
-multi-pattern matchers, while ianus lexes every character to know whether it
-is in code, a comment or a string. A profile of the PostgreSQL scan puts 90 %
-of the time in the lexer loop, where each identifier is looked up in a linear
-rule table, so there is room to close part of the gap.
+ripgrep searches bytes with a SIMD multi-pattern matcher and stays well ahead.
+ianus has to lex every character to know whether it is in code, a comment or
+a string, and that is now where its time goes: the remaining cost is the price
+of the precision measured below.
+
+### From 0.95 s to 0.50 s
+
+ianus 1.1 took 0.95 s, twice as long as grep. Profiling the PostgreSQL scan
+with gprof put 90 % of the time in the lexer loop, and the cause was the
+symbol lookup: each of the 2.5 million identifiers was compared in turn with
+up to 141 entries (121 rules and 20 dispatch APIs). ianus 1.2 indexes both
+tables once into a static 512-slot open-addressing hash table (FNV-1a, linear
+probing, no allocation), so most identifiers now cost one hash and one
+empty-slot check.
+
+| Project | ianus 1.1 | ianus 1.2 | Speed-up |
+|---|---:|---:|---:|
+| curl | 0.131 s | 0.057 s | 2.3× |
+| nginx | 0.072 s | 0.035 s | 2.0× |
+| OpenSSH | 0.061 s | 0.028 s | 2.2× |
+| Redis | 0.138 s | 0.076 s | 1.8× |
+| Git | 0.145 s | 0.086 s | 1.7× |
+| PostgreSQL | 0.401 s | 0.217 s | 1.8× |
+| **Total** | **0.948 s** | **0.499 s** | **1.9×** |
+
+The JSON output of both versions is byte-for-byte identical on all six
+projects and on `libssl.so`, and a unit test checks that every rule and
+dispatch API is found through the table and that near-misses are not.
 
 ## Precision: what grep reports that ianus does not
 
@@ -102,7 +129,7 @@ same kind as the token-pasting limitation in the README.
 
 Semgrep is a far more general tool (data flow, taint tracking, many
 languages), and a hand-written rule set could be tuned further. The point is
-narrower: for a fast crypto inventory of C code in CI, it is ~50× slower than
+narrower: for a fast crypto inventory of C code in CI, it is ~100× slower than
 ianus and, on real projects, less complete.
 
 ## Reproduce

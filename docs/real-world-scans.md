@@ -18,8 +18,8 @@ core, `ianus --json --no-ignore <dir>`.
 | Git | `86e79b2` | 448 k | 990 | 0.14 s | 10 | 10 | 0 | 0 | 0 |
 | PostgreSQL | `e6671a7` | 1 816 k | 2 567 | 0.45 s | 10 | 10 | 0 | 0 | 0 |
 
-Throughput is about 3.7 million lines per second on a single core (median
-of five runs, see [benchmarks](benchmarks.md)), so the scanner adds nothing
+Throughput is about 6.9 million lines per second on a single core with
+ianus 1.2 (median of five runs, see [benchmarks](benchmarks.md)), so the scanner adds nothing
 noticeable to a CI job.
 
 ## What was found

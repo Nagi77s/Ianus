@@ -3,6 +3,17 @@
 All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-11-30
+
+### Changed
+- Symbol lookup uses a static open-addressing hash table instead of a
+  linear scan of the rule tables: scans are 1.9× faster (6.9 M lines/s, on
+  par with GNU grep) with byte-identical output.
+
+### Added
+- Reproducible benchmark against grep, ripgrep and Semgrep
+  ([docs/benchmarks.md](docs/benchmarks.md), `bench/`).
+
 ## [1.1.1] - 2026-11-30
 
 ### Fixed

@@ -707,6 +707,26 @@ static void testBsdAndSupercopNames(void) {
     findingListFree(&list);
 }
 
+/* 18. Hash-table lookup finds every rule and dispatch API, and nothing else */
+static void testSymbolTableIntegrity(void) {
+    for (size_t i = 0; rules[i].symbol != NULL; i++) {
+        const CryptoRule *r = matchRule(rules[i].symbol, rules[i].symbolLen);
+        ASSERT_TRUE(r != NULL, rules[i].symbol);
+        ASSERT_TRUE(strcmp(r->symbol, rules[i].symbol) == 0, "rule maps to itself");
+    }
+    for (size_t i = 0; dispatchApis[i].func != NULL; i++) {
+        const SymSlot *slot = lookupSymbol(dispatchApis[i].func, dispatchApis[i].funcLen);
+        ASSERT_TRUE(slot != NULL && slot->disp == &dispatchApis[i], dispatchApis[i].func);
+    }
+    static const char *const notSymbols[] = {
+        "MD5_Ini", "MD5_Init_", "md5_init", "EVP_PKEY", "RSA", "x", "printf", "SHA256_Init", NULL
+    };
+    for (size_t i = 0; notSymbols[i] != NULL; i++) {
+        ASSERT_TRUE(lookupSymbol(notSymbols[i], strlen(notSymbols[i])) == NULL, notSymbols[i]);
+    }
+    ASSERT_TRUE(lookupSymbol("MD5", 3) != NULL, "short rule MD5 present");
+}
+
 /* 16. --fail-on thresholds */
 static void testFailOnThreshold(void) {
     FindingList list;
@@ -740,6 +760,7 @@ int main(void) {
     RUN_TEST(testSarif);
     RUN_TEST(testFailOnThreshold);
     RUN_TEST(testBsdAndSupercopNames);
+    RUN_TEST(testSymbolTableIntegrity);
 
     printf("\nSummary: %d run, %d failed\n", testsRun, testsFailed);
     return (testsFailed == 0) ? 0 : 1;

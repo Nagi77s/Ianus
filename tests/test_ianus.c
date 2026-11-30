@@ -12,6 +12,7 @@
  */
 
 #define IANUS_NO_MAIN
+#define IANUS_TESTING
 #include "../src/ianus.c"
 
 #include <unistd.h>
@@ -427,6 +428,64 @@ static void testMultiLibraryAndPqcDispatch(void) {
     findingListFree(&list);
 }
 
+static void testIgnoreAndCbom(void) {
+    IgnoreList ig;
+    ianusIgnoreInit(&ig);
+    ASSERT_EQ(ianusIgnoreLoadFile(&ig, "/nonexistent_ianusignore_file_12345"), 1,
+              "missing ignore file returns 1");
+
+    ianusIgnoreAddLine(&ig, "  # commento da ignorare");
+    ianusIgnoreAddLine(&ig, "vendor/");
+    ianusIgnoreAddLine(&ig, "*.min.c   ");
+    ianusIgnoreAddLine(&ig, "**/generated/**");
+    ianusIgnoreAddLine(&ig, "!keep.min.c");
+
+    ASSERT_EQ(ianusIgnoreMatch(&ig, "./vendor", 1), 1, "vendor/ matches directory");
+    ASSERT_EQ(ianusIgnoreMatch(&ig, "./vendor", 0), 0, "vendor/ does not match regular file");
+    ASSERT_EQ(ianusIgnoreMatch(&ig, "src/bundle.min.c", 0), 1, "*.min.c matches file");
+    ASSERT_EQ(ianusIgnoreMatch(&ig, "src/keep.min.c", 0), 0, "!keep.min.c re-includes file");
+    ASSERT_EQ(ianusIgnoreMatch(&ig, "a/b/generated/proto.c", 0), 1, "**/generated/** recursive");
+    ASSERT_EQ(ianusIgnoreMatch(&ig, "generated/proto.c", 0), 1, "**/ matches zero parent dirs");
+    ASSERT_EQ(ianusIgnoreMatch(&ig, "src/core.c", 0), 0, "regular source file not ignored");
+    ianusIgnoreFree(&ig);
+
+    const char *sample =
+        "void f(void) {\n"
+        "  MD5_Init(NULL);\n"
+        "  EVP_MD_fetch(NULL, \"MD5\", NULL);\n"
+        "  EVP_PKEY_Q_keygen(NULL, NULL, \"ML-KEM-768\");\n"
+        "}\n";
+
+    FindingList list;
+    findingListInit(&list);
+    scanBuffer(sample, strlen(sample), "crypto.c", &list);
+    const CryptoRule *rsaRule = matchRule("RSA_public_encrypt", 18);
+    ASSERT_EQ(rsaRule != NULL, 1, "RSA rule lookup for CBOM binary test");
+    findingListPush(&list, "liblegacy.dylib", 0, 0, rsaRule);
+
+    FILE *tmp = tmpfile();
+    ASSERT_EQ(tmp != NULL, 1, "tmpfile() for CBOM output");
+    ianusCbomWrite(tmp, &list, 2);
+    rewind(tmp);
+
+    char out[8192];
+    size_t n = fread(out, 1, sizeof(out) - 1, tmp);
+    out[n] = '\0';
+    fclose(tmp);
+
+    ASSERT_EQ(strstr(out, "\"bomFormat\": \"CycloneDX\"") != NULL, 1, "CBOM bomFormat");
+    ASSERT_EQ(strstr(out, "\"specVersion\": \"1.6\"") != NULL, 1, "CBOM specVersion 1.6");
+    ASSERT_EQ(strstr(out, "\"serialNumber\": \"urn:uuid:") != NULL, 1, "CBOM UUIDv4 serial");
+    ASSERT_EQ(strstr(out, "\"oid\": \"1.2.840.113549.2.5\"") != NULL, 1, "MD5 verified OID");
+    ASSERT_EQ(strstr(out, "\"nistQuantumSecurityLevel\": 3") != NULL, 1, "ML-KEM NIST level 3");
+    ASSERT_EQ(strstr(out, "binary-symbol=RSA_public_encrypt") != NULL, 1, "binary symbol context");
+    ASSERT_EQ(strstr(out, "\"line\": 0") == NULL, 1, "CycloneDX forbids line: 0");
+    ASSERT_EQ(strstr(out, "\"bom-ref\": \"crypto-3\"") != NULL, 1, "3 deduplicated components");
+    ASSERT_EQ(strstr(out, "\"bom-ref\": \"crypto-4\"") == NULL, 1, "MD5 deduplicated into single asset");
+
+    findingListFree(&list);
+}
+
 int main(void) {
     printf("Running ianus v%s unit test suite...\n", IANUS_VERSION);
 
@@ -439,6 +498,7 @@ int main(void) {
     RUN_TEST(testFilesystemAndSymlinks);
     RUN_TEST(testBinaryElfAndMacho);
     RUN_TEST(testMultiLibraryAndPqcDispatch);
+    RUN_TEST(testIgnoreAndCbom);
 
     printf("\nSummary: %d run, %d failed\n", testsRun, testsFailed);
     return (testsFailed == 0) ? 0 : 1;

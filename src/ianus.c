@@ -56,7 +56,7 @@
 #include <sys/stat.h>
 #endif
 
-#define IANUS_VERSION   "0.3.0"
+#define IANUS_VERSION   "1.0.0"
 #include "ianus_bin.h"
 #define MAX_FILE_SIZE   (64UL * 1024UL * 1024UL) /* Limite 64 MiB: evita OOM su file enormi */
 #define MAX_DIR_DEPTH   128                      /* Limite ricorsione: protegge lo Stack */
@@ -607,6 +607,25 @@ static int scanFile(const char *path, FindingList *out,
  * - Dentro le sottocartelle (depth > 0), lstat() intercetta i symlink e li
  *   ignora, bloccando alla radice i loop infiniti da symlink circolari.
  */
+#if !defined(IANUS_NO_MAIN) || defined(IANUS_TESTING)
+static const char *riskTierToString(RiskTier risk) {
+    switch (risk) {
+    case RISK_BROKEN_CLASSIC: return "BROKEN-CLASSIC";
+    case RISK_HNDL_CRITICAL:  return "HNDL-CRITICAL";
+    case RISK_QUANTUM_SIG:    return "QUANTUM-SIGNATURE";
+    case RISK_PQC_READY:      return "PQC-READY";
+    }
+    return "UNKNOWN";
+}
+
+#include "ianus_ignore.h"
+#include "ianus_cbom.h"
+#endif
+
+/* Puntatore non-owning alla lista .ianusignore attiva durante la scansione CLI.
+ * Evita di alterare la firma di scanPath() mantenendo zero allocazioni nel traversal. */
+static const IgnoreList *gActiveIgnore = NULL;
+
 static int scanPath(const char *path, int depth, FindingList *out, size_t *filesScanned) {
     if (depth > MAX_DIR_DEPTH) {
         fprintf(stderr, "ianus: max directory depth (%d) exceeded at '%s'\n",
@@ -622,6 +641,13 @@ static int scanPath(const char *path, int depth, FindingList *out, size_t *files
     }
 
     if (depth > 0 && S_ISLNK(st.st_mode)) return 0;
+
+    /* Potatura anticipata .ianusignore: esclude file/directory prima di opendir()/open().
+     * A depth == 0 rispettiamo sempre il target passato esplicitamente dall'utente. */
+    if (depth > 0 && gActiveIgnore != NULL &&
+        ianusIgnoreMatch(gActiveIgnore, path, S_ISDIR(st.st_mode))) {
+        return 0;
+    }
 
     if (S_ISREG(st.st_mode)) {
         if (depth == 0) {
@@ -685,16 +711,6 @@ static int hasVulnerableFindings(const FindingList *list) {
 }
 
 #ifndef IANUS_NO_MAIN
-
-static const char *riskTierToString(RiskTier risk) {
-    switch (risk) {
-    case RISK_BROKEN_CLASSIC: return "BROKEN-CLASSIC";
-    case RISK_HNDL_CRITICAL:  return "HNDL-CRITICAL";
-    case RISK_QUANTUM_SIG:    return "QUANTUM-SIGNATURE";
-    case RISK_PQC_READY:      return "PQC-READY";
-    }
-    return "UNKNOWN";
-}
 
 static void countByRisk(const FindingList *list, size_t *broken,
                         size_t *hndl, size_t *sig, size_t *pqc) {
@@ -798,36 +814,57 @@ static void printText(const FindingList *list, size_t filesScanned) {
            IANUS_VERSION, filesScanned, list->count, broken, hndl, sig, pqc);
 }
 
+typedef enum {
+    OUT_TEXT = 0,
+    OUT_JSON = 1,
+    OUT_CBOM = 2
+} OutputFormat;
+
 static void printUsage(FILE *out) {
     fprintf(out,
-            "Usage: ianus [--json] [--] <path> [path ...]\n"
+            "Usage: ianus [--json | --cbom] [--ignore-file <file>] [--no-ignore] [--] <path> [path ...]\n"
             "\n"
             "Options:\n"
-            "  --json        Output structured JSON report\n"
-            "  -v, --version Show version\n"
-            "  -h, --help    Show this help message\n"
-            "  --            End of options (subsequent args are paths)\n"
+            "  --json               Output compact JSON report\n"
+            "  --cbom               Output OWASP CycloneDX 1.6 CBOM JSON\n"
+            "  --ignore-file <file> Load ignore patterns from <file> (default: .ianusignore)\n"
+            "  --no-ignore          Disable automatic .ianusignore loading\n"
+            "  -v, --version        Show version\n"
+            "  -h, --help           Show this help message\n"
+            "  --                   End of options (subsequent args are paths)\n"
             "\n"
             "Exit codes:\n"
-            "  0  Clean (no findings)\n"
+            "  0  Clean (no vulnerable primitives; pqc-ready findings allowed)\n"
             "  1  Vulnerable cryptographic primitives found\n"
             "  2  I/O or usage error\n");
 }
 
 int main(int argc, char **argv) {
-    int jsonMode = 0;
+    OutputFormat outFmt = OUT_TEXT;
     int endOfOpts = 0;
+    int noIgnore = 0;
+    const char *ignoreFile = NULL;
     const char **paths = xmalloc((size_t)argc * sizeof(*paths));
     size_t pathCount = 0;
 
-    /* Raccogliamo prima tutte le opzioni e tutti i percorsi in un array lineare:
-     * permette di passare --json sia prima che dopo i path e supporta '--'
-     * per scansionare eventuali file il cui nome inizia con '-'. */
+    /* Raccogliamo opzioni e percorsi in un array lineare: consente di passare
+     * --json / --cbom / --ignore-file in qualsiasi posizione prima di '--'. */
     for (int i = 1; i < argc; i++) {
         if (!endOfOpts && strcmp(argv[i], "--") == 0) {
             endOfOpts = 1;
         } else if (!endOfOpts && strcmp(argv[i], "--json") == 0) {
-            jsonMode = 1;
+            outFmt = OUT_JSON;
+        } else if (!endOfOpts && strcmp(argv[i], "--cbom") == 0) {
+            outFmt = OUT_CBOM;
+        } else if (!endOfOpts && strcmp(argv[i], "--no-ignore") == 0) {
+            noIgnore = 1;
+        } else if (!endOfOpts && strcmp(argv[i], "--ignore-file") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "ianus: --ignore-file requires a path argument\n");
+                free(paths);
+                return EXIT_IO_ERROR;
+            }
+            ignoreFile = argv[++i];
         } else if (!endOfOpts && (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0)) {
             free(paths);
             printUsage(stdout);
@@ -852,6 +889,30 @@ int main(int argc, char **argv) {
         return EXIT_IO_ERROR;
     }
 
+    IgnoreList ignoreList;
+    ianusIgnoreInit(&ignoreList);
+    if (!noIgnore) {
+        if (ignoreFile != NULL) {
+            if (ianusIgnoreLoadFile(&ignoreList, ignoreFile) != 0) {
+                fprintf(stderr, "ianus: cannot read ignore file '%s'\n", ignoreFile);
+                ianusIgnoreFree(&ignoreList);
+                free(paths);
+                return EXIT_IO_ERROR;
+            }
+        } else {
+            int rc = ianusIgnoreLoadFile(&ignoreList, ".ianusignore");
+            if (rc < 0) {
+                fprintf(stderr, "ianus: error reading '.ianusignore'\n");
+                ianusIgnoreFree(&ignoreList);
+                free(paths);
+                return EXIT_IO_ERROR;
+            }
+        }
+        if (ignoreList.count > 0) {
+            gActiveIgnore = &ignoreList;
+        }
+    }
+
     FindingList findings;
     findingListInit(&findings);
     size_t filesScanned = 0;
@@ -862,8 +923,11 @@ int main(int argc, char **argv) {
             hadError = 1;
         }
     }
+    gActiveIgnore = NULL;
 
-    if (jsonMode) {
+    if (outFmt == OUT_CBOM) {
+        ianusCbomWrite(stdout, &findings, filesScanned);
+    } else if (outFmt == OUT_JSON) {
         printJson(&findings, filesScanned);
     } else {
         printText(&findings, filesScanned);
@@ -873,6 +937,7 @@ int main(int argc, char **argv) {
                             : (hasVulnerableFindings(&findings) ? EXIT_FINDINGS : EXIT_CLEAN);
 
     findingListFree(&findings);
+    ianusIgnoreFree(&ignoreList);
     free(paths);
     return exitCode;
 }

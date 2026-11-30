@@ -1,0 +1,62 @@
+.TH IANUS 1 "2026-11-30" "ianus 1.0.0" "User Commands"
+.SH NAME
+ianus \- zero-dependency C/C++ source and binary cryptographic scanner
+.SH SYNOPSIS
+.B ianus
+.RB [ \-\-json | \-\-cbom ]
+.RB [ \-\-ignore-file
+.IR file ]
+.RB [ \-\-no-ignore ]
+.RB [ \-\- ]
+.I path
+.RI [ path\ ... ]
+.SH DESCRIPTION
+.B ianus
+is a pure C99 static and binary scanner that identifies classical, HNDL-critical,
+quantum-signature, and post-quantum-ready cryptographic primitives across C/C++
+source trees and compiled ELF64, Mach-O 64-bit, and Universal Fat binaries.
+.SH OPTIONS
+.TP
+.B \-\-json
+Emit a compact JSON report containing summary counters and raw findings.
+.TP
+.B \-\-cbom
+Emit an OWASP CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) JSON document
+with deduplicated \fBcryptographic-asset\fR components, verified OIDs, NIST
+quantum security levels, and CNSA 2.0 transition metadata.
+.TP
+.BI \-\-ignore-file " file"
+Load exclusion rules from \fIfile\fR instead of automatically looking for
+\fB.ianusignore\fR in the current working directory.
+.TP
+.B \-\-no-ignore
+Ignore any \fB.ianusignore\fR file and audit all reachable files.
+.TP
+.BR \-v ", " \-\-version
+Print version information and exit.
+.TP
+.BR \-h ", " \-\-help
+Print usage summary and exit.
+.SH IGNORE FILE FORMAT
+If \fB.ianusignore\fR is present, each non-empty line not starting with \fB#\fR
+defines a glob pattern supporting \fB*\fR (single path segment), \fB**\fR
+(recursive), \fB?\fR (single character), trailing \fB/\fR (directories only),
+and leading \fB!\fR (negation, last-match-wins).
+.SH EXIT STATUS
+.TP
+.B 0
+Clean scan: no vulnerable primitives found (\fBpqc-ready\fR primitives do not fail CI).
+.TP
+.B 1
+One or more vulnerable cryptographic primitives were detected.
+.TP
+.B 2
+Invalid command-line usage or I/O error.
+.SH EXAMPLES
+.nf
+ianus src/ build/libcrypto.dylib
+ianus \-\-cbom src/ > cbom.cdx.json
+ianus \-\-no-ignore \-\-json examples/
+.fi
+.SH LICENSE
+AGPL-3.0-only

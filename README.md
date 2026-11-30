@@ -1,4 +1,4 @@
-# ianus
+# Ianus
 
 [![CI](https://github.com/Nagi77s/Ianus/actions/workflows/ci.yml/badge.svg)](https://github.com/Nagi77s/Ianus/actions/workflows/ci.yml)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)

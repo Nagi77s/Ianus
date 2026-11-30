@@ -1,0 +1,261 @@
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
+/*
+ * Suite di unit test ed edge-case per ianus v0.1.
+ *
+ * Perché includiamo direttamente ../src/ianus.c con IANUS_NO_MAIN invece di
+ * creare header e file oggetto separati?
+ * Mantiene l'architettura piatta a file singolo e permette ai test di accedere
+ * direttamente alle funzioni statiche interne (es. scanPath) senza esporle
+ * nell'API pubblica.
+ */
+
+#define IANUS_NO_MAIN
+#include "../src/ianus.c"
+
+#include <unistd.h>
+
+static int testsRun = 0;
+static int testsFailed = 0;
+
+#define ASSERT_TRUE(cond, msg) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "  FAIL [%s:%d]: %s\n", __func__, __LINE__, (msg)); \
+        testsFailed++; \
+        return; \
+    } \
+} while (0)
+
+#define ASSERT_EQ(actual, expected, msg) do { \
+    size_t _a = (size_t)(actual); \
+    size_t _e = (size_t)(expected); \
+    if (_a != _e) { \
+        fprintf(stderr, "  FAIL [%s:%d]: %s (got %zu, expected %zu)\n", \
+                __func__, __LINE__, (msg), _a, _e); \
+        testsFailed++; \
+        return; \
+    } \
+} while (0)
+
+#define RUN_TEST(fn) do { \
+    int _before = testsFailed; \
+    testsRun++; \
+    fn(); \
+    if (testsFailed == _before) { \
+        printf("  PASS %s\n", #fn); \
+    } \
+} while (0)
+
+/* 1. Verifica i 3 livelli di rischio e le coordinate esatte (riga/colonna) */
+static void testRiskTiersAndCoords(void) {
+    const char *src =
+        "void f(void) {\n"
+        "    MD5_Init(&ctx);\n"
+        "    ECDH_compute_key(out, len, pub, key, NULL);\n"
+        "    ECDSA_sign(0, d, dlen, sig, &slen, ec);\n"
+        "}\n";
+
+    FindingList list;
+    findingListInit(&list);
+    scanBuffer(src, strlen(src), "tiers.c", &list);
+
+    ASSERT_EQ(list.count, 3, "expected 3 findings");
+    ASSERT_EQ(list.items[0].rule->risk, RISK_BROKEN_CLASSIC, "MD5_Init tier");
+    ASSERT_EQ(list.items[0].line, 2, "MD5_Init line");
+    ASSERT_EQ(list.items[0].col, 5, "MD5_Init col");
+
+    ASSERT_EQ(list.items[1].rule->risk, RISK_HNDL_CRITICAL, "ECDH tier");
+    ASSERT_EQ(list.items[1].line, 3, "ECDH line");
+
+    ASSERT_EQ(list.items[2].rule->risk, RISK_QUANTUM_SIG, "ECDSA tier");
+    ASSERT_EQ(list.items[2].line, 4, "ECDSA line");
+
+    findingListFree(&list);
+}
+
+/* 2. Verifica commenti //, multi-riga e line-splicing con backslash */
+static void testCommentsAndLineSplicing(void) {
+    const char *src =
+        "// MD5_Init(&a);\n"
+        "/* RSA_new(); \n"
+        "   ECDSA_sign(); */\n"
+        "// spliced comment \\\n"
+        "SHA1_Init(&b);\n"
+        "DES_set_key(&k, &s);\n";
+
+    FindingList list;
+    findingListInit(&list);
+    scanBuffer(src, strlen(src), "comments.c", &list);
+
+    ASSERT_EQ(list.count, 1, "only DES_set_key outside comments should match");
+    ASSERT_TRUE(strcmp(list.items[0].rule->symbol, "DES_set_key") == 0, "symbol");
+    ASSERT_EQ(list.items[0].line, 6, "line tracking across comments and splices");
+
+    findingListFree(&list);
+}
+
+/* 3. Verifica virgolette e backslash escapati dentro stringhe e char literal */
+static void testStringsAndEscapes(void) {
+    const char *src =
+        "const char *a = \"MD5_Init() \\\" RSA_new() \\\"\";\n"
+        "const char *b = \"trailing backslash\\\\\"; RSA_public_encrypt(1,2,3,4,5);\n"
+        "char c = '\\''; /* char literal with escaped quote */ DH_new();\n";
+
+    FindingList list;
+    findingListInit(&list);
+    scanBuffer(src, strlen(src), "strings.c", &list);
+
+    ASSERT_EQ(list.count, 2, "expected matches right after closed strings");
+    ASSERT_TRUE(strcmp(list.items[0].rule->symbol, "RSA_public_encrypt") == 0, "first match");
+    ASSERT_EQ(list.items[0].line, 2, "first match line");
+    ASSERT_TRUE(strcmp(list.items[1].rule->symbol, "DH_new") == 0, "second match");
+    ASSERT_EQ(list.items[1].line, 3, "second match line");
+
+    findingListFree(&list);
+}
+
+/* 4. Simboli corti (MD5, SHA1, RC4): devono richiedere '(' per evitare falsi positivi */
+static void testRequireCallDisambiguation(void) {
+    const char *src =
+        "enum Alg { MD5 = 1, SHA1 = 2, RC4 = 3 };\n"
+        "int x = MD5 + SHA1 + RC4;\n"
+        "MD5(buf, len, out);\n"
+        "RC4  \n  (&key, len, in, out);\n";
+
+    FindingList list;
+    findingListInit(&list);
+    scanBuffer(src, strlen(src), "calls.c", &list);
+
+    ASSERT_EQ(list.count, 2, "only actual calls MD5(...) and RC4(...) should match");
+    ASSERT_TRUE(strcmp(list.items[0].rule->symbol, "MD5") == 0, "MD5 call");
+    ASSERT_TRUE(strcmp(list.items[1].rule->symbol, "RC4") == 0, "RC4 multiline call");
+
+    findingListFree(&list);
+}
+
+/* 5. Confini identificatore: evita i falsi positivi da sottostringa di grep/strstr */
+static void testIdentifierBoundaries(void) {
+    const char *src =
+        "void my_MD5_Init(void);\n"
+        "void MD5_Init_ex2(void);\n"
+        "void custom_RSA_new_wrapper(void);\n"
+        "int EVP_sha1_disabled = 1;\n";
+
+    FindingList list;
+    findingListInit(&list);
+    scanBuffer(src, strlen(src), "bounds.c", &list);
+
+    ASSERT_EQ(list.count, 0, "partial identifier substrings must not match");
+    findingListFree(&list);
+}
+
+/* 6. Buffer ostili: vuoto, byte NUL incorporati, token non chiusi e byte UTF-8/binari */
+static void testHostileBuffers(void) {
+    FindingList list;
+    findingListInit(&list);
+
+    scanBuffer("", 0, "empty.c", &list);
+    ASSERT_EQ(list.count, 0, "empty buffer");
+
+    static const char withNul[] = "MD5_Init();\0RSA_new();";
+    scanBuffer(withNul, sizeof(withNul) - 1, "nul.c", &list);
+    ASSERT_EQ(list.count, 2, "must scan past embedded NUL bytes");
+    findingListFree(&list);
+
+    static const unsigned char hostile[] =
+        "/* \xC3\xA0\xFF\xFE */ SHA1_Init();\n"
+        "\"unterminated string with \\";
+    findingListInit(&list);
+    scanBuffer((const char *)hostile, sizeof(hostile) - 1, "hostile.c", &list);
+    ASSERT_EQ(list.count, 1, "must detect valid token and survive unterminated tail");
+    findingListFree(&list);
+}
+
+/* 7. Filesystem POSIX: filtro .c/.h, skip .git, symlink circolare e symlink radice */
+static int writeSmallFile(const char *path, const char *content) {
+    FILE *fp = fopen(path, "wb");
+    if (fp == NULL) return -1;
+    size_t len = strlen(content);
+    int ok = (fwrite(content, 1, len, fp) == len);
+    fclose(fp);
+    return ok ? 0 : -1;
+}
+
+static void testFilesystemAndSymlinks(void) {
+    /* Perché mkdtemp() invece di un path fisso /tmp/ianus_test_tree?
+     * Genera una directory univoca per ogni esecuzione, evitando collisioni
+     * tra run paralleli in CI o su macchine condivise. */
+    char rootDir[] = "/tmp/ianus_test_XXXXXX";
+    ASSERT_TRUE(mkdtemp(rootDir) != NULL, "mkdtemp root");
+
+    char pGit[256], pVuln[256], pEmpty[256], pTxt[256], pHidden[256], pLoop[256], pRootLink[256];
+    snprintf(pGit,      sizeof(pGit),      "%s/.git", rootDir);
+    snprintf(pVuln,     sizeof(pVuln),     "%s/vuln.c", rootDir);
+    snprintf(pEmpty,    sizeof(pEmpty),    "%s/empty.h", rootDir);
+    snprintf(pTxt,      sizeof(pTxt),      "%s/ignored.txt", rootDir);
+    snprintf(pHidden,   sizeof(pHidden),   "%s/.git/hidden.c", rootDir);
+    snprintf(pLoop,     sizeof(pLoop),     "%s/loop", rootDir);
+    snprintf(pRootLink, sizeof(pRootLink), "%s/root_link.c", rootDir);
+
+    int setupOk =
+        mkdir(pGit, 0700) == 0 &&
+        writeSmallFile(pVuln, "EC_KEY_new();\n") == 0 &&
+        writeSmallFile(pEmpty, "") == 0 &&
+        writeSmallFile(pTxt, "MD5_Init();\n") == 0 &&
+        writeSmallFile(pHidden, "SHA1_Init();\n") == 0 &&
+        symlink(rootDir, pLoop) == 0 &&
+        symlink(pVuln, pRootLink) == 0;
+
+    FindingList treeList;
+    FindingList linkList;
+    findingListInit(&treeList);
+    findingListInit(&linkList);
+    size_t treeFiles = 0;
+    size_t linkFiles = 0;
+    int rcTree = -1;
+    int rcLink = -1;
+
+    if (setupOk) {
+        rcTree = scanPath(rootDir, 0, &treeList, &treeFiles);
+        rcLink = scanPath(pRootLink, 0, &linkList, &linkFiles);
+    }
+
+    /* Pulizia garantita del filesystem temporaneo prima degli ASSERT */
+    unlink(pRootLink);
+    unlink(pLoop);
+    unlink(pVuln);
+    unlink(pEmpty);
+    unlink(pTxt);
+    unlink(pHidden);
+    rmdir(pGit);
+    rmdir(rootDir);
+
+    ASSERT_TRUE(setupOk, "temporary test tree setup");
+    ASSERT_EQ(rcTree, 0, "scanPath must succeed despite circular symlink");
+    ASSERT_EQ(treeFiles, 2, "only vuln.c and empty.h should be scanned");
+    ASSERT_EQ(treeList.count, 1, "only EC_KEY_new() in vuln.c should be reported");
+    ASSERT_TRUE(strcmp(treeList.items[0].rule->symbol, "EC_KEY_new") == 0, "detected symbol");
+
+    ASSERT_EQ(rcLink, 0, "root symlink passed explicitly must be followed");
+    ASSERT_EQ(linkFiles, 1, "root symlink must scan target file");
+    ASSERT_EQ(linkList.count, 1, "root symlink must report target finding");
+
+    findingListFree(&treeList);
+    findingListFree(&linkList);
+}
+
+int main(void) {
+    printf("Running ianus v%s unit test suite...\n", IANUS_VERSION);
+
+    RUN_TEST(testRiskTiersAndCoords);
+    RUN_TEST(testCommentsAndLineSplicing);
+    RUN_TEST(testStringsAndEscapes);
+    RUN_TEST(testRequireCallDisambiguation);
+    RUN_TEST(testIdentifierBoundaries);
+    RUN_TEST(testHostileBuffers);
+    RUN_TEST(testFilesystemAndSymlinks);
+
+    printf("\nSummary: %d run, %d failed\n", testsRun, testsFailed);
+    return (testsFailed == 0) ? 0 : 1;
+}

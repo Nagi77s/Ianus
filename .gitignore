@@ -1,0 +1,10 @@
+# Compiled binaries & macOS debug symbols
+ianus
+test_ianus
+fuzz_ianus
+*.dSYM/
+*.o
+
+# OS & Editor files
+.DS_Store
+.vscode/

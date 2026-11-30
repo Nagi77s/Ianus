@@ -3,6 +3,12 @@
 All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-11-30
+
+### Fixed
+- GitHub Action description shortened to the Marketplace limit of 125
+  characters, so the action can be listed.
+
 ## [1.1.0] - 2026-11-30
 
 ### Added

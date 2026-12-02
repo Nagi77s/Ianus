@@ -1,41 +1,37 @@
-/*
- * libFuzzer harness for the source lexer and the ELF64 / Mach-O parsers.
- * Build: make fuzz   Run: ./fuzz_ianus -max_total_time=60 fuzz/corpus
- * ASan/UBSan catch memory errors; the loop below checks structural invariants.
- */
+/* fuzz_ianus.c -- libFuzzer harness for the lexer and the binary readers.
+ *
+ * These are the two parts of ianus that read untrusted bytes, so they are
+ * the two parts that must never crash, hang or read out of bounds, whatever
+ * the input. libFuzzer generates inputs, AddressSanitizer and UBSan catch
+ * memory and arithmetic errors, and the loop at the end checks that every
+ * finding is well formed.
+ *
+ *   make fuzz && ./fuzz_ianus -max_total_time=60 examples */
 
-#define IANUS_NO_MAIN
-#define IANUS_LEXER_ONLY
-#include "../src/ianus.c"
+#include <stdlib.h>
 
-static void fuzzBinSymbol(const char *sym, size_t symLen,
-                          IanusBinFormat fmt, int isImport, void *userdata) {
-    (void)fmt;
+#include "../src/ianus.h"
+
+static void onSymbol(const char *sym, size_t len, int isImport, void *privdata) {
     (void)isImport;
-    FindingList *out = (FindingList *)userdata;
-    const CryptoRule *rule = matchRule(sym, symLen);
-    if (rule != NULL) {
-        findingListPush(out, "fuzz.bin", 0, 0, rule);
-    }
+    const CryptoRule *rule = ruleFind(sym, len);
+    if (rule) findingListAdd(privdata, "fuzz.bin", 0, 0, rule, FINDING_BINARY_IMPORT);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     FindingList findings;
     findingListInit(&findings);
 
-    if (ianus_bin_detect(data, size) != IANUS_BIN_NONE) {
-        ianus_bin_scan(data, size, fuzzBinSymbol, &findings);
-    } else {
-        scanBuffer((const char *)data, size, "fuzz.c", &findings);
-    }
+    if (binDetect(data, size) != BIN_NONE)
+        binScan(data, size, onSymbol, &findings);
+    else
+        lexScan((const char *)data, size, "fuzz.c", &findings);
 
-    /* Invariants: non-NULL file and rule; binaries report (0,0), sources (>=1,>=1). */
+    /* Sources have both line and column, binaries neither. */
     for (size_t i = 0; i < findings.count; i++) {
         const Finding *f = &findings.items[i];
-        if (f->file == NULL || f->rule == NULL ||
-            (f->line == 0) != (f->col == 0)) {
+        if (f->file == NULL || f->rule == NULL || (f->line == 0) != (f->col == 0))
             abort();
-        }
     }
 
     findingListFree(&findings);

@@ -17,7 +17,7 @@ of the four.
 ## Setup
 
 - All four tools look for the **same 121 symbols**: the identifier rules
-  compiled into ianus (`src/ianus.c`). grep and ripgrep use them as one
+  compiled into ianus (`src/rules.c`). grep and ripgrep use them as one
   whole-word alternation; Semgrep gets one generated rule
   ([`bench/semgrep-equivalent.yml`](../bench/semgrep-equivalent.yml)) with
   `NAME(...)` for functions and `NAME` for constants such as `EVP_PKEY_RSA`.

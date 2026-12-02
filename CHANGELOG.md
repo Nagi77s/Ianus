@@ -3,6 +3,18 @@
 All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- Source reorganized into small modules with one shared header
+  (`src/ianus.h`): util, rules, lexer, binary, ignore, report, walk and the
+  command line. Implementation no longer lives in headers, the
+  `IANUS_NO_MAIN` / `IANUS_LEXER_ONLY` / `IANUS_TESTING` build flags are
+  gone (tests and fuzzer link the same modules as the program), scan state
+  is passed explicitly instead of through globals, names are consistent, and
+  comments explain the reasons behind each choice. Output is byte-identical
+  to 1.2.0.
+
 ## [1.2.0] - 2026-11-30
 
 ### Changed

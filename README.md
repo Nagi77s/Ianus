@@ -6,7 +6,7 @@
 **Find the cryptography in C/C++ code and binaries that a quantum computer
 will break, and get a CycloneDX CBOM and GitHub code-scanning alerts for it.**
 
-ianus is a single-file, zero-dependency C99 scanner. Point it at a source tree,
+ianus is a small, zero-dependency C99 scanner. Point it at a source tree,
 a shared library or an executable; it reports every use of MD5, SHA-1, DES,
 RSA, (EC)DH, ECDSA, Ed25519 and friends, ranks them by how urgently they need
 to migrate, and inventories the post-quantum primitives (ML-KEM, ML-DSA,
@@ -36,7 +36,7 @@ C++, and often only the compiled binary is available. ianus covers that gap.
 
 ```sh
 git clone https://github.com/Nagi77s/Ianus && cd Ianus
-make                      # one C99 file, no dependencies
+make                      # plain C99, no dependencies
 ./ianus path/to/project   # sources, .so/.dylib, executables, object files
 ```
 
@@ -181,6 +181,9 @@ lines of noise for every real hit.
   fuzzed with libFuzzer under ASan and UBSan in CI.
 - **Portable C99 + POSIX.1-2008.** Builds warning-free with `-Wall -Wextra
   -Wconversion -pedantic -Werror` on GCC and Clang, Linux and macOS.
+- **Small modules, commented for the reader.** About 2,500 lines in nine
+  files, each opening with a comment on the choices behind it. Start from
+  [`src/ianus.h`](src/ianus.h).
 
 ## Limitations
 

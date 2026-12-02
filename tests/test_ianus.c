@@ -1,18 +1,20 @@
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE
 #endif
-/*
- * Unit and edge-case tests for ianus.
+/* test_ianus.c -- unit and edge case tests.
  *
- * The test file #includes ../src/ianus.c (with IANUS_NO_MAIN) so it can call
- * internal static functions such as scanPath() without widening the API.
- */
+ * Linked against the same modules as the program (see the Makefile), and
+ * run under AddressSanitizer and UndefinedBehaviorSanitizer, so a test that
+ * passes also proves the code did not touch memory it should not. */
 
-#define IANUS_NO_MAIN
-#define IANUS_TESTING
-#include "../src/ianus.c"
+#define _POSIX_C_SOURCE 200809L     /* mkdtemp(), symlink(). */
 
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+#include "../src/ianus.h"
 
 static int testsRun = 0;
 static int testsFailed = 0;
@@ -56,7 +58,7 @@ static void testRiskTiersAndCoords(void) {
 
     FindingList list;
     findingListInit(&list);
-    scanBuffer(src, strlen(src), "tiers.c", &list);
+    lexScan(src, strlen(src), "tiers.c", &list);
 
     ASSERT_EQ(list.count, 3, "expected 3 findings");
     ASSERT_EQ(list.items[0].rule->risk, RISK_BROKEN_CLASSIC, "MD5_Init tier");
@@ -84,7 +86,7 @@ static void testCommentsAndLineSplicing(void) {
 
     FindingList list;
     findingListInit(&list);
-    scanBuffer(src, strlen(src), "comments.c", &list);
+    lexScan(src, strlen(src), "comments.c", &list);
 
     ASSERT_EQ(list.count, 1, "only DES_set_key outside comments should match");
     ASSERT_TRUE(strcmp(list.items[0].rule->symbol, "DES_set_key") == 0, "symbol");
@@ -102,7 +104,7 @@ static void testStringsAndEscapes(void) {
 
     FindingList list;
     findingListInit(&list);
-    scanBuffer(src, strlen(src), "strings.c", &list);
+    lexScan(src, strlen(src), "strings.c", &list);
 
     ASSERT_EQ(list.count, 2, "expected matches right after closed strings");
     ASSERT_TRUE(strcmp(list.items[0].rule->symbol, "RSA_public_encrypt") == 0, "first match");
@@ -123,7 +125,7 @@ static void testRequireCallDisambiguation(void) {
 
     FindingList list;
     findingListInit(&list);
-    scanBuffer(src, strlen(src), "calls.c", &list);
+    lexScan(src, strlen(src), "calls.c", &list);
 
     ASSERT_EQ(list.count, 2, "only actual calls MD5(...) and RC4(...) should match");
     ASSERT_TRUE(strcmp(list.items[0].rule->symbol, "MD5") == 0, "MD5 call");
@@ -142,7 +144,7 @@ static void testIdentifierBoundaries(void) {
 
     FindingList list;
     findingListInit(&list);
-    scanBuffer(src, strlen(src), "bounds.c", &list);
+    lexScan(src, strlen(src), "bounds.c", &list);
 
     ASSERT_EQ(list.count, 0, "partial identifier substrings must not match");
     findingListFree(&list);
@@ -153,11 +155,11 @@ static void testHostileBuffers(void) {
     FindingList list;
     findingListInit(&list);
 
-    scanBuffer("", 0, "empty.c", &list);
+    lexScan("", 0, "empty.c", &list);
     ASSERT_EQ(list.count, 0, "empty buffer");
 
     static const char withNul[] = "MD5_Init();\0RSA_new();";
-    scanBuffer(withNul, sizeof(withNul) - 1, "nul.c", &list);
+    lexScan(withNul, sizeof(withNul) - 1, "nul.c", &list);
     ASSERT_EQ(list.count, 2, "must scan past embedded NUL bytes");
     findingListFree(&list);
 
@@ -165,7 +167,7 @@ static void testHostileBuffers(void) {
         "/* \xC3\xA0\xFF\xFE */ SHA1_Init();\n"
         "\"unterminated string with \\";
     findingListInit(&list);
-    scanBuffer((const char *)hostile, sizeof(hostile) - 1, "hostile.c", &list);
+    lexScan((const char *)hostile, sizeof(hostile) - 1, "hostile.c", &list);
     ASSERT_EQ(list.count, 1, "must detect valid token and survive unterminated tail");
     findingListFree(&list);
 }
@@ -203,6 +205,7 @@ static void testFilesystemAndSymlinks(void) {
         symlink(rootDir, pLoop) == 0 &&
         symlink(pVuln, pRootLink) == 0;
 
+    ScanOptions noOptions = {0, NULL};
     FindingList treeList;
     FindingList linkList;
     findingListInit(&treeList);
@@ -213,8 +216,8 @@ static void testFilesystemAndSymlinks(void) {
     int rcLink = -1;
 
     if (setupOk) {
-        rcTree = scanPath(rootDir, 0, &treeList, &treeFiles);
-        rcLink = scanPath(pRootLink, 0, &linkList, &linkFiles);
+        rcTree = walkPath(rootDir, &noOptions, &treeList, &treeFiles);
+        rcLink = walkPath(pRootLink, &noOptions, &linkList, &linkFiles);
     }
 
     /* clean up before asserting so a failure does not leak files */
@@ -228,7 +231,7 @@ static void testFilesystemAndSymlinks(void) {
     rmdir(rootDir);
 
     ASSERT_TRUE(setupOk, "temporary test tree setup");
-    ASSERT_EQ(rcTree, 0, "scanPath must succeed despite circular symlink");
+    ASSERT_EQ(rcTree, 0, "walkPath must succeed despite circular symlink");
     ASSERT_EQ(treeFiles, 2, "only vuln.c and empty.h should be scanned");
     ASSERT_EQ(treeList.count, 1, "only EC_KEY_new() in vuln.c should be reported");
     ASSERT_TRUE(strcmp(treeList.items[0].rule->symbol, "EC_KEY_new") == 0, "detected symbol");
@@ -265,13 +268,12 @@ static void putBe32(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)(v & 0xFFu);
 }
 
-static void testBinCollect(const char *sym, size_t len,
-                           IanusBinFormat fmt, int isImport, void *ud) {
-    (void)fmt;
+static void testBinCollect(const char *sym, size_t len, int isImport,
+                           void *ud) {
     (void)isImport;
     FindingList *out = (FindingList *)ud;
-    const CryptoRule *r = matchRule(sym, len);
-    if (r != NULL) findingListPush(out, "mem.bin", 0, 0, r);
+    const CryptoRule *r = ruleFind(sym, len);
+    if (r != NULL) findingListAdd(out, "mem.bin", 0, 0, r, FINDING_SOURCE);
 }
 
 static void testBinaryElfAndMacho(void) {
@@ -297,10 +299,10 @@ static void testBinaryElfAndMacho(void) {
     putLe32(elf + 192, 1u);
     memcpy(elf + 216, "\0RSA_public_encrypt@EVP\0", 24);
 
-    ASSERT_EQ(ianus_bin_detect(elf, sizeof(elf)), IANUS_BIN_ELF64, "detect ELF64");
+    ASSERT_EQ(binDetect(elf, sizeof(elf)), BIN_ELF64, "detect ELF64");
     FindingList elfList;
     findingListInit(&elfList);
-    ASSERT_EQ(ianus_bin_scan(elf, sizeof(elf), testBinCollect, &elfList), 1, "scan ELF64");
+    ASSERT_EQ(binScan(elf, sizeof(elf), testBinCollect, &elfList), 1, "scan ELF64");
     ASSERT_EQ(elfList.count, 1, "ELF64 must strip @version and match RSA_public_encrypt");
     ASSERT_TRUE(strcmp(elfList.items[0].rule->symbol, "RSA_public_encrypt") == 0, "ELF64 symbol");
     findingListFree(&elfList);
@@ -327,10 +329,10 @@ static void testBinaryElfAndMacho(void) {
 
     memcpy(macho + 88, "\0_CC_MD5\0_ECDSA_sign\0\0", 22);
 
-    ASSERT_EQ(ianus_bin_detect(macho, sizeof(macho)), IANUS_BIN_MACHO64, "detect Mach-O 64");
+    ASSERT_EQ(binDetect(macho, sizeof(macho)), BIN_MACHO64, "detect Mach-O 64");
     FindingList machoList;
     findingListInit(&machoList);
-    ASSERT_EQ(ianus_bin_scan(macho, sizeof(macho), testBinCollect, &machoList), 1, "scan Mach-O 64");
+    ASSERT_EQ(binScan(macho, sizeof(macho), testBinCollect, &machoList), 1, "scan Mach-O 64");
     ASSERT_EQ(machoList.count, 1, "Mach-O must match _CC_MD5 and ignore N_STAB");
     ASSERT_TRUE(strcmp(machoList.items[0].rule->symbol, "CC_MD5") == 0, "Mach-O stripped symbol");
     findingListFree(&machoList);
@@ -344,16 +346,16 @@ static void testBinaryElfAndMacho(void) {
     putBe32(fat + 20, (uint32_t)sizeof(macho));
     memcpy(fat + 28, macho, sizeof(macho));
 
-    ASSERT_EQ(ianus_bin_detect(fat, sizeof(fat)), IANUS_BIN_MACHO_FAT, "detect Mach-O Fat");
+    ASSERT_EQ(binDetect(fat, sizeof(fat)), BIN_MACHO_FAT, "detect Mach-O Fat");
     FindingList fatList;
     findingListInit(&fatList);
-    ASSERT_EQ(ianus_bin_scan(fat, sizeof(fat), testBinCollect, &fatList), 1, "scan Mach-O Fat");
+    ASSERT_EQ(binScan(fat, sizeof(fat), testBinCollect, &fatList), 1, "scan Mach-O Fat");
     ASSERT_EQ(fatList.count, 1, "Fat slice must detect CC_MD5");
     findingListFree(&fatList);
 
     /* 4. A Java .class file must not be mistaken for a Fat binary */
     uint8_t javaClass[8] = { 0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x00, 0x00, 0x34 };
-    ASSERT_EQ(ianus_bin_detect(javaClass, sizeof(javaClass)), IANUS_BIN_NONE, "ignore Java .class");
+    ASSERT_EQ(binDetect(javaClass, sizeof(javaClass)), BIN_NONE, "ignore Java .class");
 
     /* 5. Overflowing section offsets must be rejected without crashing */
     uint8_t badElf[64];
@@ -365,7 +367,7 @@ static void testBinaryElfAndMacho(void) {
     putLe16(badElf + 60, 4u);
     FindingList badList;
     findingListInit(&badList);
-    ASSERT_EQ(ianus_bin_scan(badElf, sizeof(badElf), testBinCollect, &badList), 0, "reject overflow ELF");
+    ASSERT_EQ(binScan(badElf, sizeof(badElf), testBinCollect, &badList), 0, "reject overflow ELF");
     findingListFree(&badList);
 }
 
@@ -383,7 +385,7 @@ static void testMultiLibraryAndPqcDispatch(void) {
 
     FindingList list;
     findingListInit(&list);
-    scanBuffer(opensslCode, strlen(opensslCode), "evp.c", &list);
+    lexScan(opensslCode, strlen(opensslCode), "evp.c", &list);
 
     ASSERT_EQ(list.count, 6, "OpenSSL EVP dispatch & hybrid groups count");
     ASSERT_EQ(list.items[0].rule->risk, RISK_BROKEN_CLASSIC, "EVP_MD_fetch MD5");
@@ -392,7 +394,7 @@ static void testMultiLibraryAndPqcDispatch(void) {
     ASSERT_EQ(list.items[3].rule->risk, RISK_PQC_READY,      "EVP ML-DSA-65");
     ASSERT_EQ(list.items[4].rule->risk, RISK_PQC_READY,      "Hybrid X25519MLKEM768");
     ASSERT_EQ(list.items[5].rule->risk, RISK_HNDL_CRITICAL,  "Standalone X25519");
-    ASSERT_EQ(hasVulnerableFindings(&list), 1, "mixed codebase still has vulnerabilities");
+    ASSERT_EQ(findingListFails(&list, RISK_QUANTUM_SIG), 1, "mixed codebase still has vulnerabilities");
     findingListFree(&list);
 
     const char *purePqc =
@@ -402,9 +404,9 @@ static void testMultiLibraryAndPqcDispatch(void) {
         "  OQS_SIG_sign(NULL, NULL, NULL, NULL, 0, NULL);\n"
         "}\n";
     findingListInit(&list);
-    scanBuffer(purePqc, strlen(purePqc), "pqc_only.c", &list);
+    lexScan(purePqc, strlen(purePqc), "pqc_only.c", &list);
     ASSERT_EQ(list.count, 3, "pure PQC findings recorded in CBOM");
-    ASSERT_EQ(hasVulnerableFindings(&list), 0, "pure PQC codebase must exit 0 in CI");
+    ASSERT_EQ(findingListFails(&list, RISK_QUANTUM_SIG), 0, "pure PQC codebase must exit 0 in CI");
     findingListFree(&list);
 
     const char *multiLib =
@@ -415,7 +417,7 @@ static void testMultiLibraryAndPqcDispatch(void) {
         "  wc_ecc_sign_hash(NULL, 0, NULL, NULL, NULL, NULL);\n"
         "}\n";
     findingListInit(&list);
-    scanBuffer(multiLib, strlen(multiLib), "libs.c", &list);
+    lexScan(multiLib, strlen(multiLib), "libs.c", &list);
     ASSERT_EQ(list.count, 4, "mbedTLS + libsodium + wolfSSL rules");
     ASSERT_EQ(list.items[0].rule->risk, RISK_BROKEN_CLASSIC, "mbedtls_md5_starts");
     ASSERT_EQ(list.items[1].rule->risk, RISK_HNDL_CRITICAL,  "libsodium crypto_box_easy");
@@ -426,24 +428,24 @@ static void testMultiLibraryAndPqcDispatch(void) {
 
 static void testIgnoreAndCbom(void) {
     IgnoreList ig;
-    ianusIgnoreInit(&ig);
-    ASSERT_EQ(ianusIgnoreLoadFile(&ig, "/nonexistent_ianusignore_file_12345"), 1,
+    ignoreInit(&ig);
+    ASSERT_EQ(ignoreLoad(&ig, "/nonexistent_ianusignore_file_12345"), 1,
               "missing ignore file returns 1");
 
-    ianusIgnoreAddLine(&ig, "  # comment line");
-    ianusIgnoreAddLine(&ig, "vendor/");
-    ianusIgnoreAddLine(&ig, "*.min.c   ");
-    ianusIgnoreAddLine(&ig, "**/generated/**");
-    ianusIgnoreAddLine(&ig, "!keep.min.c");
+    ignoreAddLine(&ig, "  # comment line");
+    ignoreAddLine(&ig, "vendor/");
+    ignoreAddLine(&ig, "*.min.c   ");
+    ignoreAddLine(&ig, "**/generated/**");
+    ignoreAddLine(&ig, "!keep.min.c");
 
-    ASSERT_EQ(ianusIgnoreMatch(&ig, "./vendor", 1), 1, "vendor/ matches directory");
-    ASSERT_EQ(ianusIgnoreMatch(&ig, "./vendor", 0), 0, "vendor/ does not match regular file");
-    ASSERT_EQ(ianusIgnoreMatch(&ig, "src/bundle.min.c", 0), 1, "*.min.c matches file");
-    ASSERT_EQ(ianusIgnoreMatch(&ig, "src/keep.min.c", 0), 0, "!keep.min.c re-includes file");
-    ASSERT_EQ(ianusIgnoreMatch(&ig, "a/b/generated/proto.c", 0), 1, "**/generated/** recursive");
-    ASSERT_EQ(ianusIgnoreMatch(&ig, "generated/proto.c", 0), 1, "**/ matches zero parent dirs");
-    ASSERT_EQ(ianusIgnoreMatch(&ig, "src/core.c", 0), 0, "regular source file not ignored");
-    ianusIgnoreFree(&ig);
+    ASSERT_EQ(ignoreMatch(&ig, "./vendor", 1), 1, "vendor/ matches directory");
+    ASSERT_EQ(ignoreMatch(&ig, "./vendor", 0), 0, "vendor/ does not match regular file");
+    ASSERT_EQ(ignoreMatch(&ig, "src/bundle.min.c", 0), 1, "*.min.c matches file");
+    ASSERT_EQ(ignoreMatch(&ig, "src/keep.min.c", 0), 0, "!keep.min.c re-includes file");
+    ASSERT_EQ(ignoreMatch(&ig, "a/b/generated/proto.c", 0), 1, "**/generated/** recursive");
+    ASSERT_EQ(ignoreMatch(&ig, "generated/proto.c", 0), 1, "**/ matches zero parent dirs");
+    ASSERT_EQ(ignoreMatch(&ig, "src/core.c", 0), 0, "regular source file not ignored");
+    ignoreFree(&ig);
 
     const char *sample =
         "void f(void) {\n"
@@ -454,14 +456,14 @@ static void testIgnoreAndCbom(void) {
 
     FindingList list;
     findingListInit(&list);
-    scanBuffer(sample, strlen(sample), "crypto.c", &list);
-    const CryptoRule *rsaRule = matchRule("RSA_public_encrypt", 18);
+    lexScan(sample, strlen(sample), "crypto.c", &list);
+    const CryptoRule *rsaRule = ruleFind("RSA_public_encrypt", 18);
     ASSERT_EQ(rsaRule != NULL, 1, "RSA rule lookup for CBOM binary test");
-    findingListPushKind(&list, "liblegacy.dylib", 0, 0, rsaRule, FINDING_BINARY_IMPORT);
+    findingListAdd(&list, "liblegacy.dylib", 0, 0, rsaRule, FINDING_BINARY_IMPORT);
 
     FILE *tmp = tmpfile();
     ASSERT_EQ(tmp != NULL, 1, "tmpfile() for CBOM output");
-    ianusCbomWrite(tmp, &list, 2);
+    reportCbom(tmp, &list, 2);
     rewind(tmp);
 
     char out[8192];
@@ -494,7 +496,7 @@ static void testOpenSsl3KeyTypes(void) {
 
     FindingList list;
     findingListInit(&list);
-    scanBuffer(src, strlen(src), "evp3.c", &list);
+    lexScan(src, strlen(src), "evp3.c", &list);
 
     ASSERT_EQ(list.count, 3, "EVP_PKEY_RSA, EVP_PKEY_ED25519, EVP_RSA_gen");
     ASSERT_TRUE(strcmp(list.items[0].rule->symbol, "EVP_PKEY_RSA") == 0, "RSA key id");
@@ -519,7 +521,7 @@ static void testCppLexing(void) {
 
     FindingList list;
     findingListInit(&list);
-    scanBuffer(src, strlen(src), "modern.cpp", &list);
+    lexScan(src, strlen(src), "modern.cpp", &list);
 
     ASSERT_EQ(list.count, 2, "only SHA1_Init and DH_new are real code");
     ASSERT_TRUE(strcmp(list.items[0].rule->symbol, "SHA1_Init") == 0, "SHA1_Init");
@@ -531,16 +533,17 @@ static void testCppLexing(void) {
     /* An identifier ending in R that is not a raw-string prefix is not special. */
     const char *notRaw = "BAR\"RSA_new()\"; MD5_Init(x);\n";
     findingListInit(&list);
-    scanBuffer(notRaw, strlen(notRaw), "notraw.c", &list);
+    lexScan(notRaw, strlen(notRaw), "notraw.c", &list);
     ASSERT_EQ(list.count, 1, "BAR\"...\" is an ordinary string");
     findingListFree(&list);
 }
 
-/* Builds a minimal ELF64 with a .symtab holding one undefined (imported)
- * and one defined (exported) symbol. */
+/* Builds a minimal ELF64 with a .symtab holding one defined (exported)
+ * symbol and the same undefined (imported) symbol twice, as happens when a
+ * name is in both .symtab and .dynsym. */
 static size_t buildImportExportElf(uint8_t *elf, size_t cap) {
     static const char strtab[] = "\0RSA_public_encrypt\0MD5_Init\0";
-    size_t strOff = 192 + 3 * 24;
+    size_t strOff = 192 + 4 * 24;
     size_t total = strOff + sizeof(strtab);
     if (total > cap) return 0;
     memset(elf, 0, total);
@@ -553,7 +556,7 @@ static size_t buildImportExportElf(uint8_t *elf, size_t cap) {
 
     putLe32(elf + 64 + 4, 2u);                 /* SHT_SYMTAB */
     putLe64(elf + 64 + 24, 192u);
-    putLe64(elf + 64 + 32, 3u * 24u);
+    putLe64(elf + 64 + 32, 4u * 24u);
     putLe32(elf + 64 + 40, 1u);
     putLe64(elf + 64 + 56, 24u);
 
@@ -565,6 +568,7 @@ static size_t buildImportExportElf(uint8_t *elf, size_t cap) {
     putLe32(elf + 192 + 24, 1u);               /* RSA_public_encrypt, shndx 0 = import */
     putLe32(elf + 192 + 48, 20u);              /* MD5_Init, defined in section 1 */
     putLe16(elf + 192 + 48 + 6, 1u);
+    putLe32(elf + 192 + 72, 1u);               /* RSA_public_encrypt again */
 
     memcpy(elf + strOff, strtab, sizeof(strtab));
     return total;
@@ -572,9 +576,8 @@ static size_t buildImportExportElf(uint8_t *elf, size_t cap) {
 
 typedef struct { int imports; int exports; } ImpExpCount;
 
-static void countImpExp(const char *sym, size_t len, IanusBinFormat fmt,
-                        int isImport, void *ud) {
-    (void)sym; (void)len; (void)fmt;
+static void countImpExp(const char *sym, size_t len, int isImport, void *ud) {
+    (void)sym; (void)len;
     ImpExpCount *c = (ImpExpCount *)ud;
     if (isImport) c->imports++; else c->exports++;
 }
@@ -586,33 +589,21 @@ static void testBinaryImportsVsExports(void) {
     ASSERT_TRUE(n > 0, "build ELF");
 
     ImpExpCount c = { 0, 0 };
-    ASSERT_EQ(ianus_bin_scan(elf, n, countImpExp, &c), 1, "scan ELF");
-    ASSERT_EQ(c.imports, 1, "one undefined symbol");
+    ASSERT_EQ(binScan(elf, n, countImpExp, &c), 1, "scan ELF");
+    ASSERT_EQ(c.imports, 2, "the undefined symbol is listed twice");
     ASSERT_EQ(c.exports, 1, "one defined symbol");
 
     FindingList list;
     findingListInit(&list);
-    BinScanCtx *ctx = xmalloc(sizeof(*ctx));
-    memset(ctx, 0, sizeof(*ctx));
-    ctx->path = "libapp.so";
-    ctx->out = &list;
-    gIncludeExports = 0;
-    ianus_bin_scan(elf, n, onBinarySymbol, ctx);
-    ASSERT_EQ(list.count, 1, "default: imports only");
+    walkBinary("libapp.so", elf, n, 0, &list);
+    ASSERT_EQ(list.count, 1, "default: imports only, reported once");
     ASSERT_EQ(list.items[0].kind, FINDING_BINARY_IMPORT, "kind is import");
     ASSERT_TRUE(strcmp(list.items[0].rule->symbol, "RSA_public_encrypt") == 0, "imported symbol");
     findingListFree(&list);
 
     findingListInit(&list);
-    memset(ctx, 0, sizeof(*ctx));
-    ctx->path = "libapp.so";
-    ctx->out = &list;
-    gIncludeExports = 1;
-    ianus_bin_scan(elf, n, onBinarySymbol, ctx);
-    ianus_bin_scan(elf, n, onBinarySymbol, ctx);    /* duplicates are suppressed */
-    gIncludeExports = 0;
-    free(ctx);
-    ASSERT_EQ(list.count, 2, "--include-exports adds the defined symbol, once");
+    walkBinary("libapp.so", elf, n, 1, &list);
+    ASSERT_EQ(list.count, 2, "--include-exports adds the defined symbol");
     ASSERT_EQ(list.items[1].kind, FINDING_BINARY_EXPORT, "kind is export");
     findingListFree(&list);
 }
@@ -640,19 +631,18 @@ static void testCppFilesAndRootRelativeIgnore(void) {
              writeSmallFile(fTxt, "MD5_Init(0);\n") == 0;
 
     IgnoreList ig;
-    ianusIgnoreInit(&ig);
-    ianusIgnoreAddLine(&ig, "sub/vendor/");
+    ignoreInit(&ig);
+    ignoreAddLine(&ig, "sub/vendor/");
 
     FindingList list;
     findingListInit(&list);
     size_t files = 0;
     int rc = -1;
     if (ok) {
-        gActiveIgnore = &ig;
-        rc = scanPath(root, 0, &list, &files);
-        gActiveIgnore = NULL;
+        ScanOptions opt = {0, &ig};
+        rc = walkPath(root, &opt, &list, &files);
     }
-    ianusIgnoreFree(&ig);
+    ignoreFree(&ig);
 
     unlink(fCpp); unlink(fMm); unlink(fHpp); unlink(fVend); unlink(fTxt);
     rmdir(dVendor); rmdir(dSub); rmdir(root);
@@ -669,13 +659,13 @@ static void testSarif(void) {
     FindingList list;
     findingListInit(&list);
     const char *src = "MD5_Init(x);\n  ECDSA_sign(0,0,0,0,0,0);\n";
-    scanBuffer(src, strlen(src), "./src/my file.c", &list);
-    findingListPushKind(&list, "build/app", 0, 0, matchRule("RSA_new", 7),
+    lexScan(src, strlen(src), "./src/my file.c", &list);
+    findingListAdd(&list, "build/app", 0, 0, ruleFind("RSA_new", 7),
                         FINDING_BINARY_IMPORT);
 
     FILE *tmp = tmpfile();
     ASSERT_TRUE(tmp != NULL, "tmpfile");
-    ianusSarifWrite(tmp, &list);
+    reportSarif(tmp, &list);
     rewind(tmp);
     char out[16384];
     size_t n = fread(out, 1, sizeof(out) - 1, tmp);
@@ -700,7 +690,7 @@ static void testBsdAndSupercopNames(void) {
         "crypto_sign_ed25519(sm, &smlen, m, mlen, sk);\n";
     FindingList list;
     findingListInit(&list);
-    scanBuffer(src, strlen(src), "kex.c", &list);
+    lexScan(src, strlen(src), "kex.c", &list);
     ASSERT_EQ(list.count, 4, "two SHA-1 calls, one ML-KEM, one Ed25519");
     ASSERT_EQ(list.items[2].rule->risk, RISK_PQC_READY, "ML-KEM-768 is PQC-ready");
     ASSERT_EQ(list.items[3].rule->risk, RISK_QUANTUM_SIG, "Ed25519 signature");
@@ -709,22 +699,24 @@ static void testBsdAndSupercopNames(void) {
 
 /* 18. Hash-table lookup finds every rule and dispatch API, and nothing else */
 static void testSymbolTableIntegrity(void) {
-    for (size_t i = 0; rules[i].symbol != NULL; i++) {
-        const CryptoRule *r = matchRule(rules[i].symbol, rules[i].symbolLen);
-        ASSERT_TRUE(r != NULL, rules[i].symbol);
-        ASSERT_TRUE(strcmp(r->symbol, rules[i].symbol) == 0, "rule maps to itself");
+    for (size_t i = 0; ruleAt(i) != NULL; i++) {
+        const CryptoRule *rule = ruleAt(i);
+        const CryptoRule *r = ruleFind(rule->symbol, rule->symbolLen);
+        ASSERT_TRUE(r != NULL, rule->symbol);
+        ASSERT_TRUE(strcmp(r->symbol, rule->symbol) == 0, "rule maps to itself");
     }
-    for (size_t i = 0; dispatchApis[i].func != NULL; i++) {
-        const SymSlot *slot = lookupSymbol(dispatchApis[i].func, dispatchApis[i].funcLen);
-        ASSERT_TRUE(slot != NULL && slot->disp == &dispatchApis[i], dispatchApis[i].func);
+    for (size_t i = 0; dispatchApiAt(i) != NULL; i++) {
+        const DispatchApi *api = dispatchApiAt(i);
+        const Symbol *sym = ruleLookup(api->func, api->funcLen);
+        ASSERT_TRUE(sym != NULL && sym->disp == api, api->func);
     }
     static const char *const notSymbols[] = {
         "MD5_Ini", "MD5_Init_", "md5_init", "EVP_PKEY", "RSA", "x", "printf", "SHA256_Init", NULL
     };
     for (size_t i = 0; notSymbols[i] != NULL; i++) {
-        ASSERT_TRUE(lookupSymbol(notSymbols[i], strlen(notSymbols[i])) == NULL, notSymbols[i]);
+        ASSERT_TRUE(ruleLookup(notSymbols[i], strlen(notSymbols[i])) == NULL, notSymbols[i]);
     }
-    ASSERT_TRUE(lookupSymbol("MD5", 3) != NULL, "short rule MD5 present");
+    ASSERT_TRUE(ruleLookup("MD5", 3) != NULL, "short rule MD5 present");
 }
 
 /* 16. --fail-on thresholds */
@@ -732,11 +724,11 @@ static void testFailOnThreshold(void) {
     FindingList list;
     findingListInit(&list);
     const char *src = "ECDSA_sign(0,0,0,0,0,0);\n";      /* signature tier only */
-    scanBuffer(src, strlen(src), "sig.c", &list);
+    lexScan(src, strlen(src), "sig.c", &list);
 
-    ASSERT_EQ(hasFailingFindings(&list, RISK_QUANTUM_SIG), 1, "signature fails default");
-    ASSERT_EQ(hasFailingFindings(&list, RISK_HNDL_CRITICAL), 0, "--fail-on hndl ignores signatures");
-    ASSERT_EQ(hasFailingFindings(&list, RISK_BROKEN_CLASSIC), 0, "--fail-on broken ignores signatures");
+    ASSERT_EQ(findingListFails(&list, RISK_QUANTUM_SIG), 1, "signature fails default");
+    ASSERT_EQ(findingListFails(&list, RISK_HNDL_CRITICAL), 0, "--fail-on hndl ignores signatures");
+    ASSERT_EQ(findingListFails(&list, RISK_BROKEN_CLASSIC), 0, "--fail-on broken ignores signatures");
     findingListFree(&list);
 }
 

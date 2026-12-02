@@ -3,7 +3,7 @@
 Reproducible benchmark: ianus vs grep, ripgrep and Semgrep.
 
 All tools look for the same symbols: the identifier rules compiled into
-ianus (src/ianus.c). For each project and tool we record the median wall
+ianus (src/rules.c). For each project and tool we record the median wall
 time over N runs, peak resident memory, and the number of matches. Results
 go to bench/results.json; precision is analysed separately (see
 docs/benchmarks.md).
@@ -26,8 +26,8 @@ C_GLOBS = ["*.c", "*.h", "*.cc", "*.cpp", "*.cxx", "*.hpp", "*.hh", "*.m", "*.mm
 
 
 def load_symbols():
-    """Identifier rules from src/ianus.c: (symbol, requireCall)."""
-    src = open(os.path.join(ROOT, "src", "ianus.c")).read()
+    """Identifier rules from src/rules.c: (symbol, requireCall)."""
+    src = open(os.path.join(ROOT, "src", "rules.c")).read()
     return [(m.group(1), m.group(2) == "1")
             for m in re.finditer(r'^\s*RULE\("(\w+)",\s*"[^"]*",\s*\w+,\s*([01])', src, re.M)]
 

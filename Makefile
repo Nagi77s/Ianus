@@ -7,21 +7,25 @@ CFLAGS  ?= -O2
 WARN     = -std=c99 -Wall -Wextra -Werror -pedantic -Wshadow -Wconversion -Wno-sign-conversion
 SANFLAGS = -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
 
-SRCS    = src/ianus.c $(wildcard src/*.h)
+# The program is the modules plus main(). Tests and the fuzzer link the
+# same modules with their own main(), so what they test is what ships.
+MODULES = src/util.c src/rules.c src/lexer.c src/binary.c src/ignore.c \
+          src/report.c src/walk.c
+HEADERS = src/ianus.h
 
 all: ianus
 
-ianus: $(SRCS)
-	$(CC) $(WARN) $(CFLAGS) src/ianus.c -o $@
+ianus: src/ianus.c $(MODULES) $(HEADERS)
+	$(CC) $(WARN) $(CFLAGS) src/ianus.c $(MODULES) -o $@
 
 # Unit tests under AddressSanitizer + UndefinedBehaviorSanitizer.
-test: tests/test_ianus.c $(SRCS)
-	$(CC) $(WARN) $(SANFLAGS) tests/test_ianus.c -o test_ianus
+test: tests/test_ianus.c $(MODULES) $(HEADERS)
+	$(CC) $(WARN) $(SANFLAGS) tests/test_ianus.c $(MODULES) -o test_ianus
 	./test_ianus
 
 # Same tests without sanitizers, for toolchains that lack the runtimes.
-test-nosan: tests/test_ianus.c $(SRCS)
-	$(CC) $(WARN) -O2 tests/test_ianus.c -o test_ianus
+test-nosan: tests/test_ianus.c $(MODULES) $(HEADERS)
+	$(CC) $(WARN) -O2 tests/test_ianus.c $(MODULES) -o test_ianus
 	./test_ianus
 
 # End-to-end checks of the CLI (exit codes, output formats).
@@ -29,8 +33,8 @@ e2e: ianus
 	sh tests/e2e.sh ./ianus
 
 # libFuzzer harness (needs clang with compiler-rt).
-fuzz: fuzz/fuzz_ianus.c $(SRCS)
-	clang -g -O1 -fsanitize=fuzzer,address,undefined fuzz/fuzz_ianus.c -o fuzz_ianus
+fuzz: fuzz/fuzz_ianus.c $(MODULES) $(HEADERS)
+	clang -g -O1 -fsanitize=fuzzer,address,undefined fuzz/fuzz_ianus.c $(MODULES) -o fuzz_ianus
 
 check: test e2e
 

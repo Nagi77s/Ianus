@@ -27,7 +27,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define IANUS_VERSION "1.2.0"
+#define IANUS_VERSION "1.2.1"
 
 /* Exit codes follow grep: 0 nothing found, 1 something found, 2 trouble.
  * CI scripts already know this convention, so they can tell "the build

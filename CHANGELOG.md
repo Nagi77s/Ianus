@@ -3,7 +3,7 @@
 All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.2.1] - 2026-12-02
 
 ### Changed
 - Source reorganized into small modules with one shared header

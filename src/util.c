@@ -40,6 +40,8 @@ void findingListInit(FindingList *list) {
     list->items = NULL;
     list->count = 0;
     list->capacity = 0;
+    list->agility.fixedSites = 0;
+    list->agility.selectableSites = 0;
 }
 
 void findingListFree(FindingList *list) {
@@ -79,5 +81,14 @@ int findingListFails(const FindingList *list, RiskTier failOn) {
         RiskTier risk = list->items[i].rule->risk;
         if (risk != RISK_PQC_READY && risk <= failOn) return 1;
     }
+    return 0;
+}
+
+/* --require-hybrid: is any key exchange named as ML-KEM alone? Drafts do
+ * not count here. They are hybrid, and wrong for another reason that the
+ * report already shows on its own line. */
+int findingListHasStandalone(const FindingList *list) {
+    for (size_t i = 0; i < list->count; i++)
+        if (list->items[i].rule->form == PQ_STANDALONE) return 1;
     return 0;
 }

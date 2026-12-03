@@ -15,12 +15,13 @@ SLH-DSA, hybrid TLS groups) that are already in place.
 ```text
 $ ianus examples/openssl3_migration.c
 [HNDL-CRITICAL] examples/openssl3_migration.c:11:45: EVP_PKEY_RSA (RSA) -> RSA key: audit role; encryption -> hybrid ML-KEM, signatures -> ML-DSA
-[PQC-READY] examples/openssl3_migration.c:19:42: ML-KEM (ML-KEM) -> Post-quantum KEM compliant with NIST FIPS 203
-[PQC-READY] examples/openssl3_migration.c:24:35: X25519MLKEM768 (X25519MLKEM768) -> Hybrid PQC key exchange (FIPS 203 ML-KEM-768 + X25519)
+[PQC-READY] examples/openssl3_migration.c:19:42: ML-KEM (ML-KEM) [standalone] -> Post-quantum KEM compliant with NIST FIPS 203
+[PQC-READY] examples/openssl3_migration.c:24:35: X25519MLKEM768 (X25519MLKEM768) [hybrid] -> Hybrid PQC key exchange (FIPS 203 ML-KEM-768 + X25519)
 [HNDL-CRITICAL] examples/openssl3_migration.c:24:35: X25519 (X25519) -> Upgrade standalone X25519 group to hybrid X25519MLKEM768
 [BROKEN-CLASSIC] examples/openssl3_migration.c:28:33: EVP_md5 (MD5) -> Replace EVP_md5() with EVP_sha256() or EVP_sha3_256()
 
-ianus 1.2.1: scanned 1 file(s), 5 finding(s) [broken-classic: 1, hndl-critical: 2, quantum-signature: 0, pqc-ready: 2]
+ianus 1.3.0: scanned 1 file(s), 5 finding(s) [broken-classic: 1, hndl-critical: 2, quantum-signature: 0, pqc-ready: 2]
+agility (heuristic): 0 of 3 algorithm lookups by name take a value chosen at run time
 ```
 
 ## Why
@@ -64,7 +65,7 @@ jobs:
       security-events: write      # for code-scanning alerts
     steps:
       - uses: actions/checkout@v4
-      - uses: Nagi77s/Ianus@v1.2.1
+      - uses: Nagi77s/Ianus@v1.3.0
         with:
           path: src
           fail-on: broken          # broken | hndl | signature | never
@@ -125,6 +126,30 @@ CBOM and SARIF output is validated against the official JSON schemas in CI.
 
 `--fail-on broken` lets a team block only on classically broken crypto while
 it plans the post-quantum migration. PQC-ready findings never fail a build.
+
+### Hybrid or ML-KEM alone
+
+A post-quantum key exchange is tagged with its form: `[hybrid]` for a
+classical + ML-KEM combination such as `X25519MLKEM768`, `[standalone]` for
+ML-KEM by itself (`MLKEM768`, `ML-KEM-1024`), and `[draft]` for the
+pre-standard Kyber names, which are not FIPS 203. The form is separate from
+the risk tier, so `--fail-on` behaves as before. `--require-hybrid` makes
+ianus also exit 1 when a key exchange names ML-KEM alone, for teams whose
+policy asks for a hybrid during the transition. Guidance on this differs
+between agencies, so ianus reports the form and leaves the policy to you.
+
+A call such as `crypto_kem_mlkem768_enc()` gets no form: the call alone does
+not show whether the library mixes in a classical secret, and guessing would
+give false comfort.
+
+### Agility hint
+
+The last line of the text report counts the lookups by name
+(`EVP_MD_fetch(ctx, "SHA256", NULL)` and similar) whose algorithm is a
+variable or a config value rather than a literal. It is a hint about how
+easily the algorithm can be changed, not a measure of it. How it is counted,
+what it misses and what it showed on six real projects:
+[docs/agility.md](docs/agility.md).
 
 ### Ignoring paths
 
@@ -188,7 +213,9 @@ lines of noise for every real hit.
 ## Limitations
 
 ianus is a fast lexical scanner, not a data-flow analyser. It will miss an
-algorithm that is chosen through a variable or a config file, home-grown
+algorithm that is chosen through a variable or a config file (it counts
+those lookups, see the agility hint, but cannot say which algorithm they
+pick), home-grown
 implementations with unusual names, and names assembled with macro token
 pasting. It reports where an algorithm is *referenced*; deciding whether a
 given SHA-1 is security-relevant (an HMAC, a cache key, a protocol

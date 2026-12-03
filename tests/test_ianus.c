@@ -732,6 +732,117 @@ static void testFailOnThreshold(void) {
     findingListFree(&list);
 }
 
+/* 17. Hybrid, standalone and draft ML-KEM are told apart by their name. */
+static void testPqForm(void) {
+    static const struct { const char *name; PqForm form; } names[] = {
+        { "X25519MLKEM768",         PQ_HYBRID },
+        { "SecP256r1MLKEM768",      PQ_HYBRID },
+        { "SecP384r1MLKEM1024",     PQ_HYBRID },
+        { "x25519mlkem768",         PQ_HYBRID },       /* case-insensitive */
+        { "MLKEM768",               PQ_STANDALONE },   /* OpenSSL 3.5 group */
+        { "ML-KEM-768",             PQ_STANDALONE },
+        { "ML-KEM",                 PQ_STANDALONE },
+        { "X25519Kyber768Draft00",  PQ_DRAFT },
+        { "SHA-256-not-a-rule",     PQ_NONE },
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        const CryptoRule *r = ruleMatchAlgorithmName(names[i].name, strlen(names[i].name));
+        PqForm got = r ? r->form : PQ_NONE;
+        ASSERT_EQ((int)got, (int)names[i].form, names[i].name);
+    }
+
+    /* A form only makes sense on a post-quantum rule. */
+    for (size_t i = 0; ruleAt(i) != NULL; i++)
+        ASSERT_EQ((int)ruleAt(i)->form, (int)PQ_NONE, ruleAt(i)->symbol);
+
+    /* An API call says nothing about hybrid: it must stay unclassified. */
+    const CryptoRule *call = ruleFind("crypto_kem_mlkem768_enc", strlen("crypto_kem_mlkem768_enc"));
+    ASSERT_TRUE(call != NULL, "kem API rule exists");
+    ASSERT_EQ((int)call->form, (int)PQ_NONE, "API call stays unclassified");
+
+    /* The hybrid group with a classical fallback, as real code writes it. */
+    const char *src =
+        "void f(SSL_CTX *c) {\n"
+        "  SSL_CTX_set1_groups_list(c, \"X25519MLKEM768:X25519\");\n"
+        "}\n";
+    FindingList list;
+    findingListInit(&list);
+    lexScan(src, strlen(src), "groups.c", &list);
+    ASSERT_EQ((int)list.count, 2, "hybrid group plus the classical fallback");
+    ASSERT_EQ((int)list.items[0].rule->form, (int)PQ_HYBRID, "first is the hybrid");
+    ASSERT_EQ(findingListHasStandalone(&list), 0, "hybrid is not standalone");
+    findingListFree(&list);
+
+    const char *alone = "void f(SSL_CTX *c) { SSL_CTX_set1_groups_list(c, \"MLKEM768\"); }\n";
+    findingListInit(&list);
+    lexScan(alone, strlen(alone), "alone.c", &list);
+    ASSERT_EQ(findingListHasStandalone(&list), 1, "ML-KEM alone is standalone");
+    ASSERT_EQ(findingListFails(&list, RISK_QUANTUM_SIG), 0, "form never changes --fail-on");
+    findingListFree(&list);
+
+    const char *draft = "void f(SSL_CTX *c) { SSL_CTX_set1_groups_list(c, \"X25519Kyber768Draft00\"); }\n";
+    findingListInit(&list);
+    lexScan(draft, strlen(draft), "draft.c", &list);
+    ASSERT_EQ(findingListHasStandalone(&list), 0, "a draft is not counted as standalone");
+    findingListFree(&list);
+}
+
+/* 18. Agility: fixed or selectable, counted once per dispatch call. */
+static void testAgility(void) {
+    const char *src =
+        "void f(const char *name, struct cfg *cfg) {\n"
+        "  EVP_MD_fetch(NULL, \"SHA256\", NULL);\n"                       /* fixed */
+        "  EVP_MD_fetch(NULL, OSSL_DIGEST_NAME_SHA2_256, NULL);\n"          /* fixed */
+        "  EVP_MD_fetch(NULL, name, NULL);\n"                               /* selectable */
+        "  EVP_MD_fetch(NULL, cfg->hash, \"provider=default\");\n"          /* selectable */
+        "  EVP_MD_fetch(NULL, pick(cfg, 1), NULL);\n"                       /* selectable, comma inside */
+        "  EVP_MD_fetch(NULL, cond ? \"SHA1\" : \"SHA256\", NULL);\n"       /* fixed: both in code */
+        "}\n";
+    FindingList list;
+    findingListInit(&list);
+    lexScan(src, strlen(src), "agility.c", &list);
+    ASSERT_EQ((int)list.agility.fixedSites, 3, "three fixed lookups");
+    ASSERT_EQ((int)list.agility.selectableSites, 3, "three selectable lookups");
+    findingListFree(&list);
+
+    /* The argument that counts is the algorithm, not the property string,
+     * and EVP_PKEY_Q_keygen names it third. */
+    const char *keygen = "void f(const char *t) { EVP_PKEY_Q_keygen(NULL, NULL, t); }\n";
+    findingListInit(&list);
+    lexScan(keygen, strlen(keygen), "keygen.c", &list);
+    ASSERT_EQ((int)list.agility.selectableSites, 1, "type is the third argument");
+    findingListFree(&list);
+
+    /* No lookups by name: nothing is counted, and so no ratio can be made up. */
+    const char *none = "void f(void) { MD5_Init(0); EVP_sha256(); }\n";
+    findingListInit(&list);
+    lexScan(none, strlen(none), "none.c", &list);
+    ASSERT_EQ((int)(list.agility.fixedSites + list.agility.selectableSites), 0, "function names are not counted");
+    findingListFree(&list);
+
+    /* A call cut short, or not a call at all, counts for nothing. */
+    const char *broken[] = {
+        "EVP_MD_fetch(NULL, name",
+        "EVP_MD_fetch;",
+        "void *p = EVP_MD_fetch;",
+        "EVP_MD_fetch(NULL);",
+        "// EVP_MD_fetch(NULL, name, NULL);\n",
+        "const char *s = \"EVP_MD_fetch(NULL, name, NULL)\";\n",
+    };
+    for (size_t i = 0; i < sizeof(broken) / sizeof(broken[0]); i++) {
+        findingListInit(&list);
+        lexScan(broken[i], strlen(broken[i]), "broken.c", &list);
+        ASSERT_EQ((int)(list.agility.fixedSites + list.agility.selectableSites), 0, broken[i]);
+        findingListFree(&list);
+    }
+
+    /* Every dispatch API names its argument inside a sane range. */
+    for (size_t i = 0; dispatchApiAt(i) != NULL; i++) {
+        const DispatchApi *api = dispatchApiAt(i);
+        ASSERT_TRUE(api->argIndex >= 0 && api->argIndex <= 3, api->func);
+    }
+}
+
 int main(void) {
     printf("Running ianus v%s unit test suite...\n", IANUS_VERSION);
 
@@ -753,6 +864,8 @@ int main(void) {
     RUN_TEST(testFailOnThreshold);
     RUN_TEST(testBsdAndSupercopNames);
     RUN_TEST(testSymbolTableIntegrity);
+    RUN_TEST(testPqForm);
+    RUN_TEST(testAgility);
 
     printf("\nSummary: %d run, %d failed\n", testsRun, testsFailed);
     return (testsFailed == 0) ? 0 : 1;

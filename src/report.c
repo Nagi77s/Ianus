@@ -45,6 +45,18 @@ static const char *findingKindName(FindingKind kind) {
     return "unknown";
 }
 
+/* The form is omitted for rules that have none, so output for classical
+ * findings stays exactly as it was. */
+static const char *pqFormName(PqForm form) {
+    switch (form) {
+    case PQ_HYBRID:     return "hybrid";
+    case PQ_STANDALONE: return "standalone";
+    case PQ_DRAFT:      return "draft";
+    case PQ_NONE:       break;
+    }
+    return NULL;
+}
+
 /* Write 's' as a JSON string, quotes included. File names are the only
  * text that does not come from our own tables, and on Unix they may hold
  * any byte but '/' and NUL, so every control character must be escaped. */
@@ -82,15 +94,18 @@ void reportText(FILE *out, const FindingList *list, size_t filesScanned,
                 int quiet) {
     for (size_t i = 0; i < list->count; i++) {
         const Finding *f = &list->items[i];
+        const char *form = pqFormName(f->rule->form);
+        char tag[24] = "";
+        if (form) snprintf(tag, sizeof(tag), " [%s]", form);
         if (f->kind == FINDING_SOURCE) {
-            fprintf(out, "[%s] %s:%zu:%zu: %s (%s) -> %s\n",
+            fprintf(out, "[%s] %s:%zu:%zu: %s (%s)%s -> %s\n",
                     riskTierName(f->rule->risk), f->file, f->line, f->col,
-                    f->rule->symbol, f->rule->algorithm, f->rule->migration);
+                    f->rule->symbol, f->rule->algorithm, tag, f->rule->migration);
         } else {
-            fprintf(out, "[%s] %s: %s %s (%s) -> %s\n",
+            fprintf(out, "[%s] %s: %s %s (%s)%s -> %s\n",
                     riskTierName(f->rule->risk), f->file,
                     f->kind == FINDING_BINARY_IMPORT ? "imports" : "exports",
-                    f->rule->symbol, f->rule->algorithm, f->rule->migration);
+                    f->rule->symbol, f->rule->algorithm, tag, f->rule->migration);
         }
     }
 
@@ -101,6 +116,13 @@ void reportText(FILE *out, const FindingList *list, size_t filesScanned,
             "[broken-classic: %zu, hndl-critical: %zu, quantum-signature: %zu, pqc-ready: %zu]\n",
             list->count > 0 ? "\n" : "", IANUS_VERSION, filesScanned, list->count,
             n[RISK_BROKEN_CLASSIC], n[RISK_HNDL_CRITICAL], n[RISK_QUANTUM_SIG], n[RISK_PQC_READY]);
+
+    /* Only when there is something to say: with no lookup by name in the
+     * source, a ratio would be 0/0 and any number we printed would be made up. */
+    size_t sites = list->agility.fixedSites + list->agility.selectableSites;
+    if (sites > 0)
+        fprintf(out, "agility (heuristic): %zu of %zu algorithm lookups by name take a value "
+                "chosen at run time\n", list->agility.selectableSites, sites);
 }
 
 /* ================================== JSON ================================== */
@@ -121,7 +143,9 @@ void reportJson(FILE *out, const FindingList *list, size_t filesScanned) {
     fprintf(out, "    \"broken_classic\": %zu,\n", n[RISK_BROKEN_CLASSIC]);
     fprintf(out, "    \"hndl_critical\": %zu,\n", n[RISK_HNDL_CRITICAL]);
     fprintf(out, "    \"quantum_signature\": %zu,\n", n[RISK_QUANTUM_SIG]);
-    fprintf(out, "    \"pqc_ready\": %zu\n", n[RISK_PQC_READY]);
+    fprintf(out, "    \"pqc_ready\": %zu,\n", n[RISK_PQC_READY]);
+    fprintf(out, "    \"agility\": { \"fixed\": %zu, \"selectable\": %zu }\n",
+            list->agility.fixedSites, list->agility.selectableSites);
     fprintf(out, "  },\n");
     fprintf(out, "  \"findings\": [\n");
 
@@ -143,6 +167,8 @@ void reportJson(FILE *out, const FindingList *list, size_t filesScanned) {
         jsonString(out, f->rule->algorithm);
         fprintf(out, ",\n");
         fprintf(out, "      \"risk_tier\": \"%s\",\n", riskTierName(f->rule->risk));
+        if (pqFormName(f->rule->form))
+            fprintf(out, "      \"pq_form\": \"%s\",\n", pqFormName(f->rule->form));
         fprintf(out, "      \"migration\": ");
         jsonString(out, f->rule->migration);
         fprintf(out, "\n    }%s\n", (i + 1 < list->count) ? "," : "");
@@ -307,7 +333,9 @@ void reportCbom(FILE *out, const FindingList *list, size_t filesScanned) {
     fprintf(out, "    },\n");
     fprintf(out, "    \"properties\": [\n");
     fprintf(out, "      { \"name\": \"ianus:files-scanned\", \"value\": \"%zu\" },\n", filesScanned);
-    fprintf(out, "      { \"name\": \"ianus:total-occurrences\", \"value\": \"%zu\" }\n", list->count);
+    fprintf(out, "      { \"name\": \"ianus:total-occurrences\", \"value\": \"%zu\" },\n", list->count);
+    fprintf(out, "      { \"name\": \"ianus:agility-fixed\", \"value\": \"%zu\" },\n", list->agility.fixedSites);
+    fprintf(out, "      { \"name\": \"ianus:agility-selectable\", \"value\": \"%zu\" }\n", list->agility.selectableSites);
     fprintf(out, "    ]\n");
     fprintf(out, "  },\n");
     fprintf(out, "  \"components\": [\n");
@@ -536,9 +564,14 @@ void reportSarif(FILE *out, const FindingList *list) {
         jsonString(out, f->rule->algorithm);
         fprintf(out, ",\n            \"symbol\": ");
         jsonString(out, f->rule->symbol);
+        if (pqFormName(f->rule->form))
+            fprintf(out, ",\n            \"pqForm\": \"%s\"", pqFormName(f->rule->form));
         fprintf(out, ",\n            \"kind\": \"%s\"\n", findingKindName(f->kind));
         fprintf(out, "          }\n        }");
     }
 
-    fprintf(out, "%s]\n    }\n  ]\n}\n", list->count > 0 ? "\n      " : "");
+    fprintf(out, "%s],\n", list->count > 0 ? "\n      " : "");
+    fprintf(out, "      \"properties\": { \"agilityFixed\": %zu, \"agilitySelectable\": %zu }\n",
+            list->agility.fixedSites, list->agility.selectableSites);
+    fprintf(out, "    }\n  ]\n}\n");
 }

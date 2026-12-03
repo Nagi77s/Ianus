@@ -27,7 +27,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define IANUS_VERSION "1.2.1"
+#define IANUS_VERSION "1.3.0"
 
 /* Exit codes follow grep: 0 nothing found, 1 something found, 2 trouble.
  * CI scripts already know this convention, so they can tell "the build
@@ -58,6 +58,28 @@ typedef enum {
     RISK_PQC_READY      = 3
 } RiskTier;
 
+/* The shape of a post-quantum key exchange, a second axis next to the risk
+ * tier. It is deliberately not a tier: --fail-on compares tiers with '<=',
+ * and a form is not "more urgent" than another, it is a different question.
+ *
+ * HYBRID      Names a classical + ML-KEM combination (X25519MLKEM768). It
+ *             stays safe if either of the two mathematical problems holds.
+ * STANDALONE  Names ML-KEM alone. Quantum safe, but it rests on one
+ *             assumption only, and some guidance asks for a hybrid during
+ *             the transition. --require-hybrid turns this into a failure.
+ * DRAFT       A pre-standard name (Kyber draft). Not FIPS 203: it must be
+ *             replaced even though it is hybrid.
+ * NONE        Unknown or not applicable. API calls such as
+ *             crypto_kem_mlkem768_enc() stay here on purpose: the call alone
+ *             cannot tell whether the library mixes in a classical secret,
+ *             and guessing would give false comfort. */
+typedef enum {
+    PQ_NONE = 0,
+    PQ_HYBRID,
+    PQ_STANDALONE,
+    PQ_DRAFT
+} PqForm;
+
 typedef struct {
     const char *symbol;     /* Identifier or algorithm name to match. */
     size_t symbolLen;       /* strlen(symbol), computed at compile time. */
@@ -65,6 +87,7 @@ typedef struct {
     RiskTier risk;
     int requireCall;        /* Match only if followed by '('. See rules.c. */
     const char *migration;  /* One line telling the reader what to do. */
+    PqForm form;            /* Only meaningful for PQC_READY rules. */
 } CryptoRule;
 
 /* Some APIs take the algorithm as a string, so the identifier alone tells
@@ -79,6 +102,8 @@ typedef struct {
     const char *func;
     size_t funcLen;
     DispatchKind kind;
+    int argIndex;       /* 0-based position of the argument that names the
+                           algorithm. Needed for the agility count. */
 } DispatchApi;
 
 /* What an identifier means to us. The same name can be both a rule and a
@@ -114,10 +139,27 @@ typedef struct {
     FindingKind kind;
 } Finding;
 
+/* How the algorithm was chosen in the calls that take it by name, such as
+ * EVP_MD_fetch(ctx, "SHA256", NULL). Source code only.
+ *
+ * "Fixed" means the name is written in the code: a string literal or an
+ * ALL_CAPS constant. "Selectable" means the argument is a variable, a field
+ * or a function result, so it can change without touching the call.
+ *
+ * Calls whose function name carries the algorithm (MD5_Init, EVP_sha256)
+ * are not counted at all. The scanner only knows the vulnerable ones, and a
+ * ratio over half the picture would flatter the code. It is a hint about
+ * crypto-agility, not a proof: a variable may well hold a constant. */
+typedef struct {
+    size_t fixedSites;
+    size_t selectableSites;
+} AgilityStats;
+
 typedef struct {
     Finding *items;
     size_t count;
     size_t capacity;
+    AgilityStats agility;
 } FindingList;
 
 void *xmalloc(size_t size);
@@ -129,6 +171,7 @@ void findingListFree(FindingList *list);
 void findingListAdd(FindingList *list, const char *file, size_t line,
                     size_t col, const CryptoRule *rule, FindingKind kind);
 int findingListFails(const FindingList *list, RiskTier failOn);
+int findingListHasStandalone(const FindingList *list);
 
 /* -------------------------------- Lexer --------------------------------- */
 

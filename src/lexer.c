@@ -132,6 +132,34 @@ static void checkAlgorithmString(const char *lit, size_t litLen,
     }
 }
 
+/* What we saw inside the argument that names the algorithm. */
+struct ArgShape {
+    size_t literals;        /* String literals, at any depth. */
+    size_t idents;          /* Identifiers. */
+    size_t lowerIdents;     /* Identifiers with a lowercase letter. */
+};
+
+/* Decide whether the algorithm was fixed in the code or can be changed by
+ * whoever configures the program, and count it once per call. Only dispatch
+ * calls get here, see AgilityStats in ianus.h for why.
+ *
+ * Fixed: it holds a string literal ("SHA256", or cond ? "A" : "B": both
+ * names are in the code), or only ALL_CAPS identifiers, which by convention
+ * are constants (OSSL_DIGEST_NAME_SHA2_256, NULL).
+ * Selectable: anything else, such as name, cfg->hash or pick(cfg).
+ *
+ * This is a guess made from spelling. A variable can hold a constant, and
+ * a constant can hide behind a lowercase macro like SN_sha256, so the
+ * result is a hint about crypto-agility, never a verdict. An argument that
+ * has no identifier and no literal (a number, an empty slot) counts for
+ * nothing: a missing figure is better than an invented one. */
+static void recordChoice(const struct ArgShape *a, FindingList *out) {
+    if (a->literals > 0 || (a->idents > 0 && a->lowerIdents == 0))
+        out->agility.fixedSites++;
+    else if (a->idents > 0)
+        out->agility.selectableSites++;
+}
+
 /* Called right after the lexer meets a dispatch API name ending at 'pos'.
  * Walk the argument list and check every string literal in it, at any
  * nesting depth, so EVP_MD_fetch(ctx, cond ? "SHA1" : "SHA256", NULL)
@@ -142,8 +170,9 @@ static void checkAlgorithmString(const char *lit, size_t litLen,
  * happened. It tracks line and column itself because the finding must point
  * at the string, which may be several lines below the function name. */
 static void scanDispatchCall(const char *buf, size_t len, size_t pos,
-                             size_t line, size_t col, DispatchKind kind,
+                             size_t line, size_t col, const DispatchApi *api,
                              const char *file, FindingList *out) {
+    DispatchKind kind = api->kind;
     size_t i = pos;
     size_t limit = (len - pos > DISPATCH_MAX_SCAN) ? pos + DISPATCH_MAX_SCAN : len;
 
@@ -157,7 +186,14 @@ static void scanDispatchCall(const char *buf, size_t len, size_t pos,
     if (i >= limit || buf[i] != '(') return;
     i++; col++;
 
+    /* Agility: while we walk the arguments we also watch the one that names
+     * the algorithm, see recordChoice(). 'argIdx' counts the top level
+     * commas, so a comma inside pick(a, b) does not move it. */
     int depth = 1;
+    int argIdx = 0;
+    int onTarget = (api->argIndex == 0);
+    struct ArgShape shape = {0, 0, 0};
+
     while (i < limit && depth > 0) {
         char c = buf[i];
 
@@ -210,14 +246,38 @@ static void scanDispatchCall(const char *buf, size_t len, size_t pos,
             if (i < limit && buf[i] == '"') {
                 checkAlgorithmString(buf + litStart, i - litStart, kind, file,
                                      litLine, litCol, out);
+                if (onTarget) shape.literals++;
                 i++; col++;
             }
             continue;
         }
 
+        /* Identifiers only matter inside the algorithm argument. They are
+         * consumed whole so that "NAME" in "SN_NAME" is not seen twice. */
+        if (isalpha((unsigned char)c) || c == '_') {
+            int hasLower = 0;
+            while (i < limit && isIdentChar((unsigned char)buf[i])) {
+                if (islower((unsigned char)buf[i])) hasLower = 1;
+                i++; col++;
+            }
+            if (onTarget) {
+                shape.idents++;
+                if (hasLower) shape.lowerIdents++;
+            }
+            continue;
+        }
+
+        if (c == ',' && depth == 1) {
+            if (onTarget) recordChoice(&shape, out);
+            argIdx++;
+            onTarget = (argIdx == api->argIndex);
+            shape.literals = shape.idents = shape.lowerIdents = 0;
+        }
+
         if (c == '(') {
             if (++depth > DISPATCH_MAX_DEPTH) break;
         } else if (c == ')') {
+            if (depth == 1 && onTarget) recordChoice(&shape, out);
             depth--;
         }
         if (c == '\n') { line++; col = 1; } else { col++; }
@@ -364,7 +424,7 @@ void lexScan(const char *buf, size_t len, const char *file, FindingList *out) {
                 findingListAdd(out, file, line, col, rule, FINDING_SOURCE);
             if (sym->disp)
                 scanDispatchCall(buf, len, i, line, col + (i - start),
-                                 sym->disp->kind, file, out);
+                                 sym->disp, file, out);
             continue;
         }
 

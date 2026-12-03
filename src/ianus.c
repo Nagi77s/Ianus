@@ -31,6 +31,8 @@ static void usage(FILE *out) {
             "CI:\n"
             "  --fail-on <tier>     Lowest tier that makes ianus exit 1:\n"
             "                       broken | hndl | signature (default) | never\n"
+            "  --require-hybrid     Also exit 1 if a key exchange names ML-KEM alone\n"
+            "                       (not a hybrid such as X25519MLKEM768)\n"
             "\n"
             "  -v, --version        Show version\n"
             "  -h, --help           Show this help\n"
@@ -55,7 +57,7 @@ enum { OUT_TEXT, OUT_JSON, OUT_CBOM, OUT_SARIF };
 
 int main(int argc, char **argv) {
     int format = OUT_TEXT;
-    int quiet = 0, noIgnore = 0, endOfOptions = 0;
+    int quiet = 0, noIgnore = 0, endOfOptions = 0, requireHybrid = 0;
     int failOn = RISK_QUANTUM_SIG;  /* By default any vulnerable finding fails. */
     const char *ignoreFile = NULL;
     ScanOptions opt = {0, NULL};
@@ -85,6 +87,8 @@ int main(int argc, char **argv) {
             quiet = 1;
         } else if (!strcmp(arg, "--include-exports")) {
             opt.includeExports = 1;
+        } else if (!strcmp(arg, "--require-hybrid")) {
+            requireHybrid = 1;
         } else if (!strcmp(arg, "--no-ignore")) {
             noIgnore = 1;
         } else if (!strcmp(arg, "--ignore-file") && hasValue) {
@@ -159,6 +163,8 @@ int main(int argc, char **argv) {
     if (ioError)
         exitCode = EXIT_IO_ERROR;
     else if (failOn >= 0 && findingListFails(&findings, (RiskTier)failOn))
+        exitCode = EXIT_FINDINGS;
+    else if (requireHybrid && findingListHasStandalone(&findings))
         exitCode = EXIT_FINDINGS;
 
     findingListFree(&findings);

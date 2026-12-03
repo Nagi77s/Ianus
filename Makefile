@@ -36,7 +36,11 @@ e2e: ianus
 fuzz: fuzz/fuzz_ianus.c $(MODULES) $(HEADERS)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined fuzz/fuzz_ianus.c $(MODULES) -o fuzz_ianus
 
-check: test e2e
+# Labeled reference files: precision and recall, plus grep on the same files.
+corpus: ianus
+	python3 tests/corpus/run.py ./ianus
+
+check: test e2e corpus
 
 clean:
 	rm -f ianus test_ianus fuzz_ianus
@@ -49,4 +53,4 @@ install: ianus
 uninstall:
 	rm -f "$(DESTDIR)$(BINDIR)/ianus" "$(DESTDIR)$(MANDIR)/ianus.1"
 
-.PHONY: all test test-nosan e2e fuzz check clean install uninstall
+.PHONY: all test test-nosan e2e corpus fuzz check clean install uninstall

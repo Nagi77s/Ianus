@@ -68,6 +68,10 @@ All 170 findings (ianus 1.2.1; 1.3.1 reports 327 on the same trees, see [recall.
 | `switch` case mapping a key type | 9 | 5 % |
 | Macro alias (`#define MD5_Init MD5_INIT`) | 9 | 5 % |
 
+The table says where the algorithm *appears*, not whether the use is a
+vulnerability: a call to MD5 for a protocol field or a cache key is a call
+site and still not a flaw. Classifying the intent of each use needs a human.
+
 No finding pointed at code unrelated to cryptography. The 18 % that are not
 call sites are still correct inventory (the algorithm *is* referenced there),
 but they are not where a migration would change code. Excluding headers and

@@ -80,7 +80,7 @@ known APIs; it does not find cryptography a project wrote itself.
 
 Version 1.3.1 added rules for 71 of the missed names (list in the
 CHANGELOG). Re-running on the same data, 157 of the 173 missed sites are now
-reported (170 to 327 findings in total; 331 once the four Windows `CALG_*` rules from the [Juliet validation](validation.md) are added). **That second number is not a
+reported (170 to 327 findings in total; 331 in 1.3.2, with the four Windows `CALG_*` rules from the [Juliet validation](validation.md) are added). **That second number is not a
 recall figure**: the data that exposed the gaps is the data used to check the
 fix. The 50 % is the honest one. Sixteen sites were left out on purpose:
 option flags that no longer do anything (`SSL_OP_SINGLE_DH_USE`), parameter

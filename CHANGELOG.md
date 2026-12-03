@@ -5,6 +5,8 @@ All notable changes are listed here. The project follows
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-03
+
 ### Added
 - Reference suite (`tests/corpus/`, `make corpus`, run in CI): labeled
   positive, negative and known-limit cases with expected findings, precision

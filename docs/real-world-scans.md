@@ -8,8 +8,7 @@ tool does, and does not, see on real code.
 
 Scans were run against the default branch (shallow clones, commits in the
 table), one core, `ianus --json --no-ignore <dir>`. Findings and times are
-from the current rule set (1.3.1 plus four unreleased `CALG_*` rules; 1.3.1 as
-released reports 327 findings in total instead of 331), times are the median
+from the current rule set (1.3.2; 1.3.1 reports 327 findings in total instead of 331), times are the median
 of five runs from the [benchmark](benchmarks.md). The manual classification in
 the Precision section below was done on the earlier, smaller result set.
 

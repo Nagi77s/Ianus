@@ -20,7 +20,7 @@ $ ianus examples/openssl3_migration.c
 [HNDL-CRITICAL] examples/openssl3_migration.c:24:35: X25519 (X25519) -> Upgrade standalone X25519 group to hybrid X25519MLKEM768
 [BROKEN-CLASSIC] examples/openssl3_migration.c:28:33: EVP_md5 (MD5) -> Replace EVP_md5() with EVP_sha256() or EVP_sha3_256()
 
-ianus 1.3.1: scanned 1 file(s), 5 finding(s) [broken-classic: 1, hndl-critical: 2, quantum-signature: 0, pqc-ready: 2]
+ianus 1.3.2: scanned 1 file(s), 5 finding(s) [broken-classic: 1, hndl-critical: 2, quantum-signature: 0, pqc-ready: 2]
 agility (heuristic): 0 of 3 algorithm lookups by name take a value chosen at run time
 ```
 
@@ -35,11 +35,23 @@ C++, and often only the compiled binary is available. ianus covers that gap.
 
 ## Quick start
 
+**Prebuilt binary** (Linux x86_64, macOS arm64), from the
+[latest release](https://github.com/Nagi77s/Ianus/releases/latest):
+
+```sh
+curl -sL https://github.com/Nagi77s/Ianus/releases/latest/download/ianus-v1.3.2-linux-x86_64.tar.gz | tar xz
+./ianus-v1.3.2-linux-x86_64/ianus path/to/project
+```
+
+**Or build from source** (plain C99, no dependencies):
+
 ```sh
 git clone https://github.com/Nagi77s/Ianus && cd Ianus
-make                      # plain C99, no dependencies
+make
 ./ianus path/to/project   # sources, .so/.dylib, executables, object files
 ```
+
+Try it on the bundled example: `./ianus examples/`
 
 `make install` puts the binary and the man page under `/usr/local`.
 
@@ -65,7 +77,7 @@ jobs:
       security-events: write      # for code-scanning alerts
     steps:
       - uses: actions/checkout@v4
-      - uses: Nagi77s/Ianus@v1.3.1
+      - uses: Nagi77s/Ianus@v1.3.2
         with:
           path: src
           fail-on: broken          # broken | hndl | signature | never

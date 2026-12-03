@@ -32,7 +32,7 @@
  * evidence of use, an enum value is not. Longer names like MD5_Init are
  * unambiguous and match anywhere. */
 #define RULE(sym, alg, risk, call, mig) \
-    { (sym), sizeof(sym) - 1, (alg), (risk), (call), (mig) }
+    { (sym), sizeof(sym) - 1, (alg), (risk), (call), (mig), PQ_NONE }
 
 /* Migration hints shared by many rules. */
 #define MIG_SHA2      "Migrate to SHA-256/SHA-3 via OpenSSL EVP_Digest*"
@@ -187,7 +187,7 @@ static const CryptoRule rules[] = {
     RULE("OQS_KEM_encaps",  "ML-KEM",         RISK_PQC_READY, 0, "Post-quantum KEM via liboqs (verify FIPS 203 parameter set)"),
     RULE("OQS_SIG_sign",    "ML-DSA/SLH-DSA", RISK_PQC_READY, 0, "Post-quantum signature via liboqs (verify FIPS 204/205 parameter set)"),
 
-    {NULL, 0, NULL, RISK_BROKEN_CLASSIC, 0, NULL}
+    {NULL, 0, NULL, RISK_BROKEN_CLASSIC, 0, NULL, PQ_NONE}
 };
 
 /* ============================= Dispatch APIs ============================== */
@@ -196,35 +196,35 @@ static const CryptoRule rules[] = {
  * reads their arguments and checks each string literal against nameRules.
  * The kind tells it how to read the string: a single name, or an OpenSSL
  * style list where entries are separated by ':' and can be disabled. */
-#define DISPATCH_API(name, kind) { (name), sizeof(name) - 1, (kind) }
+#define DISPATCH_API(name, kind, arg) { (name), sizeof(name) - 1, (kind), (arg) }
 
 static const DispatchApi dispatchApis[] = {
     /* OpenSSL 3.x / 3.5+ EVP & Provider API */
-    DISPATCH_API("EVP_MD_fetch",                 DISPATCH_ALGO_NAME),
-    DISPATCH_API("EVP_CIPHER_fetch",             DISPATCH_ALGO_NAME),
-    DISPATCH_API("EVP_get_digestbyname",         DISPATCH_ALGO_NAME),
-    DISPATCH_API("EVP_get_cipherbyname",         DISPATCH_ALGO_NAME),
-    DISPATCH_API("EVP_PKEY_CTX_new_from_name",   DISPATCH_ALGO_NAME),
-    DISPATCH_API("EVP_PKEY_Q_keygen",            DISPATCH_ALGO_NAME),
-    DISPATCH_API("EVP_Q_digest",                 DISPATCH_ALGO_NAME),
-    DISPATCH_API("EVP_Q_mac",                    DISPATCH_ALGO_NAME),
+    DISPATCH_API("EVP_MD_fetch",                 DISPATCH_ALGO_NAME, 1),
+    DISPATCH_API("EVP_CIPHER_fetch",             DISPATCH_ALGO_NAME, 1),
+    DISPATCH_API("EVP_get_digestbyname",         DISPATCH_ALGO_NAME, 0),
+    DISPATCH_API("EVP_get_cipherbyname",         DISPATCH_ALGO_NAME, 0),
+    DISPATCH_API("EVP_PKEY_CTX_new_from_name",   DISPATCH_ALGO_NAME, 1),
+    DISPATCH_API("EVP_PKEY_Q_keygen",            DISPATCH_ALGO_NAME, 2),
+    DISPATCH_API("EVP_Q_digest",                 DISPATCH_ALGO_NAME, 1),
+    DISPATCH_API("EVP_Q_mac",                    DISPATCH_ALGO_NAME, 1),
     /* OpenSSL TLS cipher suites and key-exchange groups (incl. 3.5+ hybrids) */
-    DISPATCH_API("SSL_CTX_set_cipher_list",      DISPATCH_CIPHER_LIST),
-    DISPATCH_API("SSL_set_cipher_list",          DISPATCH_CIPHER_LIST),
-    DISPATCH_API("SSL_CTX_set1_groups_list",     DISPATCH_CIPHER_LIST),
-    DISPATCH_API("SSL_set1_groups_list",         DISPATCH_CIPHER_LIST),
-    DISPATCH_API("SSL_CTX_set1_curves_list",     DISPATCH_CIPHER_LIST),
-    DISPATCH_API("SSL_set1_curves_list",         DISPATCH_CIPHER_LIST),
+    DISPATCH_API("SSL_CTX_set_cipher_list",      DISPATCH_CIPHER_LIST, 1),
+    DISPATCH_API("SSL_set_cipher_list",          DISPATCH_CIPHER_LIST, 1),
+    DISPATCH_API("SSL_CTX_set1_groups_list",     DISPATCH_CIPHER_LIST, 1),
+    DISPATCH_API("SSL_set1_groups_list",         DISPATCH_CIPHER_LIST, 1),
+    DISPATCH_API("SSL_CTX_set1_curves_list",     DISPATCH_CIPHER_LIST, 1),
+    DISPATCH_API("SSL_set1_curves_list",         DISPATCH_CIPHER_LIST, 1),
     /* mbedTLS string lookup */
-    DISPATCH_API("mbedtls_md_info_from_string",     DISPATCH_ALGO_NAME),
-    DISPATCH_API("mbedtls_cipher_info_from_string", DISPATCH_ALGO_NAME),
+    DISPATCH_API("mbedtls_md_info_from_string",     DISPATCH_ALGO_NAME, 0),
+    DISPATCH_API("mbedtls_cipher_info_from_string", DISPATCH_ALGO_NAME, 0),
     /* wolfSSL TLS cipher list */
-    DISPATCH_API("wolfSSL_CTX_set_cipher_list",  DISPATCH_CIPHER_LIST),
-    DISPATCH_API("wolfSSL_set_cipher_list",      DISPATCH_CIPHER_LIST),
+    DISPATCH_API("wolfSSL_CTX_set_cipher_list",  DISPATCH_CIPHER_LIST, 1),
+    DISPATCH_API("wolfSSL_set_cipher_list",      DISPATCH_CIPHER_LIST, 1),
     /* liboqs (Open Quantum Safe) */
-    DISPATCH_API("OQS_KEM_new",                  DISPATCH_ALGO_NAME),
-    DISPATCH_API("OQS_SIG_new",                  DISPATCH_ALGO_NAME),
-    { NULL, 0, DISPATCH_ALGO_NAME }
+    DISPATCH_API("OQS_KEM_new",                  DISPATCH_ALGO_NAME, 0),
+    DISPATCH_API("OQS_SIG_new",                  DISPATCH_ALGO_NAME, 0),
+    { NULL, 0, DISPATCH_ALGO_NAME, 0 }
 };
 
 /* ========================== Names inside strings ========================== */
@@ -243,15 +243,28 @@ typedef struct {
 } NameRule;
 
 #define NAME_RULE(sym, alg, risk, prefix, mig) \
-    { { (sym), sizeof(sym) - 1, (alg), (risk), 0, (mig) }, (prefix) }
+    { { (sym), sizeof(sym) - 1, (alg), (risk), 0, (mig), PQ_NONE }, (prefix) }
+
+/* Post-quantum key exchange names carry a form, see PqForm in ianus.h. */
+#define PQ_NAME_RULE(sym, alg, form, prefix, mig) \
+    { { (sym), sizeof(sym) - 1, (alg), RISK_PQC_READY, 0, (mig), (form) }, (prefix) }
 
 static const NameRule nameRules[] = {
     /* 1. NIST post-quantum primitives (FIPS 203/204/205) and TLS 1.3 hybrid groups */
-    NAME_RULE("X25519MLKEM768",    "X25519MLKEM768", RISK_PQC_READY, 0, "Hybrid PQC key exchange (FIPS 203 ML-KEM-768 + X25519)"),
-    NAME_RULE("SecP256r1MLKEM768", "SecP256r1MLKEM768", RISK_PQC_READY, 0, "Hybrid PQC key exchange (FIPS 203 ML-KEM-768 + P-256)"),
-    NAME_RULE("SecP384r1MLKEM1024","SecP384r1MLKEM1024", RISK_PQC_READY, 0, "Hybrid PQC key exchange (FIPS 203 ML-KEM-1024 + P-384)"),
-    NAME_RULE("ML-KEM",            "ML-KEM",         RISK_PQC_READY, 1, "Post-quantum KEM compliant with NIST FIPS 203"),
-    NAME_RULE("MLKEM",             "ML-KEM",         RISK_PQC_READY, 1, "Post-quantum KEM compliant with NIST FIPS 203"),
+    PQ_NAME_RULE("X25519MLKEM768",    "X25519MLKEM768", PQ_HYBRID, 0, "Hybrid PQC key exchange (FIPS 203 ML-KEM-768 + X25519)"),
+    PQ_NAME_RULE("SecP256r1MLKEM768", "SecP256r1MLKEM768", PQ_HYBRID, 0, "Hybrid PQC key exchange (FIPS 203 ML-KEM-768 + P-256)"),
+    PQ_NAME_RULE("SecP384r1MLKEM1024","SecP384r1MLKEM1024", PQ_HYBRID, 0, "Hybrid PQC key exchange (FIPS 203 ML-KEM-1024 + P-384)"),
+    /* Pre-standard Kyber hybrids shipped before FIPS 203. They are not
+     * ML-KEM, so peers that dropped the draft will not talk to them. */
+    PQ_NAME_RULE("X25519Kyber768Draft00",    "X25519Kyber768Draft00",    PQ_DRAFT, 0, "Pre-standard Kyber draft, not FIPS 203: use X25519MLKEM768"),
+    PQ_NAME_RULE("SecP256r1Kyber768Draft00", "SecP256r1Kyber768Draft00", PQ_DRAFT, 0, "Pre-standard Kyber draft, not FIPS 203: use SecP256r1MLKEM768"),
+    /* OpenSSL 3.5 names its standalone ML-KEM groups without a dash, so the
+     * prefix rule below would not see them. */
+    PQ_NAME_RULE("MLKEM512",          "ML-KEM",         PQ_STANDALONE, 0, "ML-KEM alone: quantum safe, but prefer a hybrid group such as X25519MLKEM768"),
+    PQ_NAME_RULE("MLKEM768",          "ML-KEM",         PQ_STANDALONE, 0, "ML-KEM alone: quantum safe, but prefer a hybrid group such as X25519MLKEM768"),
+    PQ_NAME_RULE("MLKEM1024",         "ML-KEM",         PQ_STANDALONE, 0, "ML-KEM alone: quantum safe, but prefer a hybrid group such as SecP384r1MLKEM1024"),
+    PQ_NAME_RULE("ML-KEM",            "ML-KEM",         PQ_STANDALONE, 1, "Post-quantum KEM compliant with NIST FIPS 203"),
+    PQ_NAME_RULE("MLKEM",             "ML-KEM",         PQ_STANDALONE, 1, "Post-quantum KEM compliant with NIST FIPS 203"),
     NAME_RULE("ML-DSA",            "ML-DSA",         RISK_PQC_READY, 1, "Post-quantum signature compliant with NIST FIPS 204"),
     NAME_RULE("SLH-DSA",           "SLH-DSA",        RISK_PQC_READY, 1, "Stateless hash-based signature compliant with NIST FIPS 205"),
 
@@ -284,7 +297,7 @@ static const NameRule nameRules[] = {
     NAME_RULE("ED25519",           "Ed25519",        RISK_QUANTUM_SIG, 0, "Plan signature migration to NIST FIPS 204 ML-DSA"),
     NAME_RULE("ED448",             "Ed448",          RISK_QUANTUM_SIG, 0, "Plan signature migration to NIST FIPS 204 ML-DSA"),
     NAME_RULE("DSA",               "DSA",            RISK_BROKEN_CLASSIC, 1, "DSA is withdrawn (FIPS 186-5); migrate to Ed25519 now, ML-DSA long term"),
-    { { NULL, 0, NULL, RISK_BROKEN_CLASSIC, 0, NULL }, 0 }
+    { { NULL, 0, NULL, RISK_BROKEN_CLASSIC, 0, NULL, PQ_NONE }, 0 }
 };
 
 /* ================================= Lookup ================================= */

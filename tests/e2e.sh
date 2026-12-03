@@ -52,5 +52,16 @@ contains '"specVersion": "1.6"'         "CBOM spec version"
 expect 1 "--sarif"                      -- "$BIN" --sarif examples/demo.c
 contains '"ruleId": "IANUS002"'         "SARIF rule id"
 
+expect 0 "pq_forms has only PQC-READY findings" -- "$BIN" examples/pq_forms.c
+contains "\[hybrid\]"                   "hybrid form shown"
+contains "\[standalone\]"               "standalone form shown"
+contains "\[draft\]"                    "draft form shown"
+contains "agility (heuristic): 1 of 5"  "agility line counts lookups"
+expect 1 "--require-hybrid fails on ML-KEM alone" -- "$BIN" --require-hybrid examples/pq_forms.c
+expect 0 "--require-hybrid ignores a pure hybrid file" -- "$BIN" --require-hybrid examples/hybrid_only.c
+expect 1 "--json carries pq_form and agility" -- "$BIN" --json --fail-on never --require-hybrid examples/pq_forms.c
+contains '"pq_form": "standalone"'      "JSON pq_form"
+contains '"agility": { "fixed": 4, "selectable": 1 }' "JSON agility"
+
 if [ "$fail" -ne 0 ]; then echo "E2E FAILED"; exit 1; fi
 echo "All end-to-end tests passed."

@@ -3,6 +3,25 @@
 All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-03
+
+### Added
+- Key exchange form for post-quantum findings: `[hybrid]`, `[standalone]` or
+  `[draft]`, in text, JSON (`pq_form`) and SARIF (`pqForm`). Not a risk tier,
+  so `--fail-on` is unchanged.
+- `--require-hybrid`: also exit 1 when a key exchange names ML-KEM alone.
+- Names for OpenSSL 3.5 standalone groups (`MLKEM512`, `MLKEM768`,
+  `MLKEM1024`) and the pre-standard `X25519Kyber768Draft00` and
+  `SecP256r1Kyber768Draft00`.
+- Agility hint: how many lookups of an algorithm by name take a value chosen
+  at run time, in the text summary, JSON (`summary.agility`), SARIF run
+  properties and CBOM metadata. Heuristic; see docs/agility.md.
+
+### Changed
+- `MLKEM768` and the other dash-less ML-KEM names are now detected; before,
+  only the dashed forms such as `ML-KEM-768` were.
+- JSON `summary` has a new `agility` object.
+
 ## [1.2.1] - 2026-12-02
 
 ### Changed

@@ -1,0 +1,8 @@
+postgres/contrib/pgcrypto/crypt-blowfish.c:631
+postgres/contrib/pgcrypto/openssl.c:427
+postgres/src/backend/libpq/be-secure-openssl.c:2126
+postgres/src/backend/libpq/be-secure-openssl.c:2142
+postgres/src/common/cryptohash_openssl.c:231
+postgres/src/common/cryptohash_openssl.c:234
+postgres/src/common/hmac_openssl.c:238
+postgres/src/common/hmac_openssl.c:241

@@ -1,137 +1,460 @@
 {
-  "symbols": 121,
+  "symbols": 196,
   "runs": 5,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "cores": 2,
+    "kernel": "6.18.44-fc-v1157"
+  },
+  "versions": {
+    "ianus": "ianus 1.3.1",
+    "grep": "grep (GNU grep) 3.11",
+    "ripgrep": "ripgrep 15.1.0",
+    "semgrep": "1.187.0"
+  },
   "projects": {
     "curl": {
       "ianus": {
-        "median_s": 0.0571,
+        "median_s": 0.0419,
         "peak_rss_mib": 2.1,
-        "matches": 16
+        "matches": 115,
+        "times_s": [
+          0.0419,
+          0.0432,
+          0.0411,
+          0.0425,
+          0.041
+        ],
+        "rss_mib": [
+          2.1,
+          2.1,
+          2.1,
+          2.1,
+          2.1
+        ]
       },
       "grep": {
-        "median_s": 0.0478,
-        "peak_rss_mib": 4.2,
-        "matches": 68
+        "median_s": 0.046,
+        "peak_rss_mib": 6.6,
+        "matches": 163,
+        "times_s": [
+          0.0461,
+          0.0454,
+          0.046,
+          0.046,
+          0.0461
+        ],
+        "rss_mib": [
+          6.6,
+          6.6,
+          6.6,
+          6.6,
+          6.6
+        ]
       },
       "ripgrep": {
-        "median_s": 0.0222,
-        "peak_rss_mib": 6.6,
-        "matches": 68
+        "median_s": 0.0156,
+        "peak_rss_mib": 6.9,
+        "matches": 163,
+        "times_s": [
+          0.0165,
+          0.0157,
+          0.0155,
+          0.0156,
+          0.0154
+        ],
+        "rss_mib": [
+          6.8,
+          6.8,
+          6.9,
+          6.9,
+          6.7
+        ]
       },
       "semgrep": {
-        "median_s": 6.4025,
-        "peak_rss_mib": 148.9,
-        "matches": 8
+        "median_s": 7.4462,
+        "peak_rss_mib": 151.0,
+        "matches": 61,
+        "times_s": [
+          7.4462,
+          7.471,
+          6.5948
+        ],
+        "rss_mib": [
+          151.0,
+          145.4,
+          148.3
+        ]
       }
     },
     "nginx": {
       "ianus": {
-        "median_s": 0.0353,
+        "median_s": 0.0291,
         "peak_rss_mib": 1.9,
-        "matches": 13
+        "matches": 18,
+        "times_s": [
+          0.0295,
+          0.0293,
+          0.0291,
+          0.029,
+          0.029
+        ],
+        "rss_mib": [
+          1.9,
+          1.9,
+          1.9,
+          1.9,
+          1.9
+        ]
       },
       "grep": {
-        "median_s": 0.0324,
-        "peak_rss_mib": 3.8,
-        "matches": 30
+        "median_s": 0.0279,
+        "peak_rss_mib": 4.8,
+        "matches": 38,
+        "times_s": [
+          0.0279,
+          0.0278,
+          0.028,
+          0.0279,
+          0.0277
+        ],
+        "rss_mib": [
+          4.8,
+          4.8,
+          4.7,
+          4.7,
+          4.7
+        ]
       },
       "ripgrep": {
-        "median_s": 0.0119,
-        "peak_rss_mib": 6.5,
-        "matches": 30
+        "median_s": 0.0086,
+        "peak_rss_mib": 6.6,
+        "matches": 38,
+        "times_s": [
+          0.0091,
+          0.0086,
+          0.0084,
+          0.0083,
+          0.0102
+        ],
+        "rss_mib": [
+          6.6,
+          6.5,
+          6.5,
+          6.6,
+          6.5
+        ]
       },
       "semgrep": {
-        "median_s": 4.3153,
-        "peak_rss_mib": 140.7,
-        "matches": 2
+        "median_s": 4.1924,
+        "peak_rss_mib": 142.8,
+        "matches": 2,
+        "times_s": [
+          4.1924,
+          4.5983,
+          4.0513
+        ],
+        "rss_mib": [
+          140.4,
+          142.8,
+          140.2
+        ]
       }
     },
     "openssh-portable": {
       "ianus": {
-        "median_s": 0.0281,
+        "median_s": 0.0258,
         "peak_rss_mib": 2.7,
-        "matches": 93
+        "matches": 126,
+        "times_s": [
+          0.0312,
+          0.0261,
+          0.0255,
+          0.0256,
+          0.0258
+        ],
+        "rss_mib": [
+          2.7,
+          2.7,
+          2.7,
+          2.7,
+          2.7
+        ]
       },
       "grep": {
-        "median_s": 0.0296,
-        "peak_rss_mib": 4.3,
-        "matches": 129
+        "median_s": 0.0309,
+        "peak_rss_mib": 5.7,
+        "matches": 165,
+        "times_s": [
+          0.0306,
+          0.0304,
+          0.0319,
+          0.0309,
+          0.0309
+        ],
+        "rss_mib": [
+          5.6,
+          5.6,
+          5.7,
+          5.6,
+          5.7
+        ]
       },
       "ripgrep": {
-        "median_s": 0.0135,
+        "median_s": 0.0097,
         "peak_rss_mib": 6.6,
-        "matches": 129
+        "matches": 165,
+        "times_s": [
+          0.0105,
+          0.0105,
+          0.0097,
+          0.0095,
+          0.0095
+        ],
+        "rss_mib": [
+          6.5,
+          6.6,
+          6.5,
+          6.5,
+          6.5
+        ]
       },
       "semgrep": {
-        "median_s": 7.711,
-        "peak_rss_mib": 156.3,
-        "matches": 58
+        "median_s": 7.6163,
+        "peak_rss_mib": 158.9,
+        "matches": 77,
+        "times_s": [
+          7.6163,
+          7.9975,
+          7.4043
+        ],
+        "rss_mib": [
+          154.4,
+          158.9,
+          155.3
+        ]
       }
     },
     "redis": {
       "ianus": {
-        "median_s": 0.076,
+        "median_s": 0.0564,
         "peak_rss_mib": 2.6,
-        "matches": 28
+        "matches": 33,
+        "times_s": [
+          0.0575,
+          0.0566,
+          0.0563,
+          0.0561,
+          0.0564
+        ],
+        "rss_mib": [
+          2.6,
+          2.6,
+          2.6,
+          2.6,
+          2.6
+        ]
       },
       "grep": {
-        "median_s": 0.0727,
-        "peak_rss_mib": 3.7,
-        "matches": 56
+        "median_s": 0.0559,
+        "peak_rss_mib": 4.8,
+        "matches": 61,
+        "times_s": [
+          0.056,
+          0.0557,
+          0.0559,
+          0.0557,
+          0.0572
+        ],
+        "rss_mib": [
+          4.8,
+          4.8,
+          4.8,
+          4.8,
+          4.7
+        ]
       },
       "ripgrep": {
-        "median_s": 0.0177,
-        "peak_rss_mib": 6.4,
-        "matches": 56
+        "median_s": 0.0135,
+        "peak_rss_mib": 6.6,
+        "matches": 61,
+        "times_s": [
+          0.0135,
+          0.0135,
+          0.021,
+          0.013,
+          0.0131
+        ],
+        "rss_mib": [
+          6.5,
+          6.6,
+          6.5,
+          6.5,
+          6.5
+        ]
       },
       "semgrep": {
-        "median_s": 7.751,
-        "peak_rss_mib": 227.7,
-        "matches": 22
+        "median_s": 7.1937,
+        "peak_rss_mib": 219.0,
+        "matches": 26,
+        "times_s": [
+          8.6505,
+          6.6096,
+          7.1937
+        ],
+        "rss_mib": [
+          216.6,
+          214.9,
+          219.0
+        ]
       }
     },
     "git": {
       "ianus": {
-        "median_s": 0.0858,
+        "median_s": 0.0648,
         "peak_rss_mib": 2.3,
-        "matches": 10
+        "matches": 13,
+        "times_s": [
+          0.0686,
+          0.0648,
+          0.0767,
+          0.0646,
+          0.0637
+        ],
+        "rss_mib": [
+          2.3,
+          2.3,
+          2.3,
+          2.3,
+          2.3
+        ]
       },
       "grep": {
-        "median_s": 0.0728,
-        "peak_rss_mib": 4.1,
-        "matches": 98
+        "median_s": 0.0581,
+        "peak_rss_mib": 4.9,
+        "matches": 100,
+        "times_s": [
+          0.0581,
+          0.0569,
+          0.0602,
+          0.0578,
+          0.0681
+        ],
+        "rss_mib": [
+          4.9,
+          4.9,
+          4.9,
+          4.9,
+          4.9
+        ]
       },
       "ripgrep": {
-        "median_s": 0.0264,
+        "median_s": 0.0152,
         "peak_rss_mib": 6.6,
-        "matches": 98
+        "matches": 100,
+        "times_s": [
+          0.0162,
+          0.0157,
+          0.0147,
+          0.0152,
+          0.0149
+        ],
+        "rss_mib": [
+          6.4,
+          6.5,
+          6.6,
+          6.5,
+          6.5
+        ]
       },
       "semgrep": {
-        "median_s": 13.9717,
-        "peak_rss_mib": 181.9,
-        "matches": 2
+        "median_s": 13.15,
+        "peak_rss_mib": 179.4,
+        "matches": 2,
+        "times_s": [
+          13.15,
+          12.7422,
+          13.2925
+        ],
+        "rss_mib": [
+          179.4,
+          177.7,
+          175.8
+        ]
       }
     },
     "postgres": {
       "ianus": {
-        "median_s": 0.2168,
+        "median_s": 0.1865,
         "peak_rss_mib": 2.6,
-        "matches": 10
+        "matches": 26,
+        "times_s": [
+          0.2109,
+          0.1865,
+          0.1918,
+          0.1773,
+          0.1709
+        ],
+        "rss_mib": [
+          2.6,
+          2.6,
+          2.6,
+          2.6,
+          2.6
+        ]
       },
       "grep": {
-        "median_s": 0.2122,
-        "peak_rss_mib": 3.8,
-        "matches": 99
+        "median_s": 0.1833,
+        "peak_rss_mib": 4.9,
+        "matches": 115,
+        "times_s": [
+          0.184,
+          0.1833,
+          0.1832,
+          0.1836,
+          0.1831
+        ],
+        "rss_mib": [
+          4.9,
+          4.9,
+          4.9,
+          4.9,
+          4.9
+        ]
       },
       "ripgrep": {
-        "median_s": 0.0447,
+        "median_s": 0.0345,
         "peak_rss_mib": 6.6,
-        "matches": 99
+        "matches": 115,
+        "times_s": [
+          0.0355,
+          0.0351,
+          0.0345,
+          0.0342,
+          0.0343
+        ],
+        "rss_mib": [
+          6.6,
+          6.5,
+          6.5,
+          6.5,
+          6.6
+        ]
       },
       "semgrep": {
-        "median_s": 9.0688,
-        "peak_rss_mib": 167.3,
-        "matches": 5
+        "median_s": 9.4065,
+        "peak_rss_mib": 164.5,
+        "matches": 8,
+        "times_s": [
+          9.5805,
+          8.9172,
+          9.4065
+        ],
+        "rss_mib": [
+          164.5,
+          162.7,
+          163.0
+        ]
       }
     }
   }

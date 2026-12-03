@@ -77,6 +77,32 @@ def count_matches(tool, out):
     return sum(1 for line in out.splitlines() if line.strip())
 
 
+def locations(tool, out, base):
+    """Sorted 'path:line' list of what a tool reported (raw result, no counts)."""
+    rel = lambda f: os.path.relpath(f, base)
+    if tool == "ianus":
+        got = [f'{rel(x["file"])}:{x["line"]}' for x in json.loads(out)["findings"]]
+    elif tool == "semgrep":
+        got = ([f'{rel(x["path"])}:{x["start"]["line"]}' for x in json.loads(out)["results"]]
+               if out.strip() else [])
+    else:
+        got = [":".join(l.split(":", 2)[:2]) for l in out.splitlines() if l.strip()]
+        got = [f"{rel(g.rsplit(':', 1)[0])}:{g.rsplit(':', 1)[1]}" for g in got]
+    return sorted(got)
+
+
+def version(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True).stdout.strip().splitlines()[0]
+    except Exception:
+        return "unknown"
+
+
+def machine():
+    cpu = next((l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), "?")
+    return {"cpu": cpu, "cores": os.cpu_count(), "kernel": os.uname().release}
+
+
 def main():
     # Offline runs: Semgrep's version check otherwise waits ~100 s on a
     # network timeout and would dominate its timings.
@@ -87,7 +113,13 @@ def main():
     symbols = load_symbols()
     rule_file = os.path.join(ROOT, "bench", "semgrep-equivalent.yml")
     write_semgrep_rule(symbols, rule_file)
-    results = {"symbols": len(symbols), "runs": runs, "projects": {}}
+    results = {"symbols": len(symbols), "runs": runs, "machine": machine(),
+               "versions": {"ianus": version([os.path.join(ROOT, "ianus"), "--version"]),
+                            "grep": version(["grep", "--version"]), "ripgrep": version(["rg", "--version"]),
+                            "semgrep": version(["semgrep", "--version"])},
+               "projects": {}}
+    raw_dir = os.path.join(ROOT, "bench", "raw")
+    os.makedirs(raw_dir, exist_ok=True)
 
     for proj in PROJECTS:
         path = os.path.join(base, proj)
@@ -101,11 +133,16 @@ def main():
                 times.append(t)
                 rss.append(r)
                 matches = count_matches(name, out)
+                last_out = out
             results["projects"][proj][name] = {
                 "median_s": round(statistics.median(times), 4),
                 "peak_rss_mib": round(max(rss), 1),
                 "matches": matches,
+                "times_s": [round(t, 4) for t in times],
+                "rss_mib": [round(r, 1) for r in rss],
             }
+            open(os.path.join(raw_dir, f"{proj}.{name}.txt"), "w").write(
+                "\n".join(locations(name, last_out, base)) + "\n")
             print(f"{proj:18} {name:8} {statistics.median(times):8.3f}s "
                   f"{max(rss):8.1f} MiB {matches:6} matches", flush=True)
 

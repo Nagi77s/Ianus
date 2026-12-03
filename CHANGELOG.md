@@ -3,6 +3,19 @@
 All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.1] - 2026-12-03
+
+### Added
+- Recall measurement on six real projects ([docs/recall.md](docs/recall.md),
+  `bench/recall/`): 50 % of operational third-party uses were reported.
+- Rules for 71 names that measurement showed missing: OpenSSL TLS
+  `SSL_CTX_set_tmp_dh` / `set_dh_auto` / `set_ecdh_auto` / `set_tmp_ecdh`,
+  EC and RSA key-generation parameters, `EVP_des_ede3_ecb`, `EVP_bf_*`,
+  `EVP_cast5_*`, `DES_crypt`, `NID_sha1`, CommonCrypto SHA-1, Mbed TLS PK/PSA
+  constants, GnuTLS PKCS#12 ciphers, libssh2 and libcurl host key types and
+  MD5 fingerprints, libsodium-style, wolfSSL and nettle Ed25519, wolfSSL and
+  CommonCrypto MD5, Windows `CALG_*`.
+
 ## [1.3.0] - 2026-12-03
 
 ### Added

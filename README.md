@@ -20,7 +20,7 @@ $ ianus examples/openssl3_migration.c
 [HNDL-CRITICAL] examples/openssl3_migration.c:24:35: X25519 (X25519) -> Upgrade standalone X25519 group to hybrid X25519MLKEM768
 [BROKEN-CLASSIC] examples/openssl3_migration.c:28:33: EVP_md5 (MD5) -> Replace EVP_md5() with EVP_sha256() or EVP_sha3_256()
 
-ianus 1.3.0: scanned 1 file(s), 5 finding(s) [broken-classic: 1, hndl-critical: 2, quantum-signature: 0, pqc-ready: 2]
+ianus 1.3.1: scanned 1 file(s), 5 finding(s) [broken-classic: 1, hndl-critical: 2, quantum-signature: 0, pqc-ready: 2]
 agility (heuristic): 0 of 3 algorithm lookups by name take a value chosen at run time
 ```
 
@@ -65,7 +65,7 @@ jobs:
       security-events: write      # for code-scanning alerts
     steps:
       - uses: actions/checkout@v4
-      - uses: Nagi77s/Ianus@v1.3.0
+      - uses: Nagi77s/Ianus@v1.3.1
         with:
           path: src
           fail-on: broken          # broken | hndl | signature | never
@@ -171,6 +171,16 @@ real call sites (the rest are declarations and macro aliases). It correctly
 picks out OpenSSH's hybrid `mlkem768x25519` key exchange next to the
 classical algorithms kept for compatibility. Full write-up, including the
 false positives and blind spots: [docs/real-world-scans.md](docs/real-world-scans.md).
+
+## How much does it miss?
+
+On the same six projects, 1.3.0 reported 170 operational uses of third-party
+crypto APIs and missed 173 more: a recall of about 50 %. Most misses were
+constants and setters of libssh2, libcurl, wolfSSL, libsodium-style Ed25519,
+OpenSSL's TLS DH/ECDH and legacy ciphers; 1.3.1 added rules for 71 of those
+names. Cryptography that a project implements
+itself under its own names (Git's SHA-1, OpenSSH's bcrypt) is not found at
+all. Method, labels and limits: [docs/recall.md](docs/recall.md).
 
 ## Compared with grep and Semgrep
 

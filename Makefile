@@ -40,7 +40,7 @@ fuzz: fuzz/fuzz_ianus.c $(MODULES) $(HEADERS)
 corpus: ianus
 	python3 tests/corpus/run.py ./ianus
 
-check: test e2e corpus
+check: test e2e corpus bench-check
 
 clean:
 	rm -f ianus test_ianus fuzz_ianus
@@ -54,3 +54,9 @@ uninstall:
 	rm -f "$(DESTDIR)$(BINDIR)/ianus" "$(DESTDIR)$(MANDIR)/ianus.1"
 
 .PHONY: all test test-nosan e2e corpus fuzz check clean install uninstall
+
+# Benchmark figures in the docs must match bench/results.json (no projects needed).
+bench-check:
+	python3 bench/check_docs.py
+
+.PHONY: bench-check

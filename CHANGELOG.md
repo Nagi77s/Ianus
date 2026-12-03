@@ -9,6 +9,14 @@ All notable changes are listed here. The project follows
 - Reference suite (`tests/corpus/`, `make corpus`, run in CI): labeled
   positive, negative and known-limit cases with expected findings, precision
   and recall for ianus and for `grep -w` on the same files.
+- Independent validation on NIST Juliet CWE327/328 (`bench/validation/juliet.py`,
+  docs/validation.md): precision, recall and specificity measured separately.
+- Rules `CALG_DES`, `CALG_3DES`, `CALG_SHA`, `CALG_SHA1` (Windows CryptoAPI),
+  found missing by that validation (recall 50 % before, 100 % after; the second
+  figure is not independent).
+- Benchmark rerun on the current 196 symbols with raw per-run timings and the
+  lines each tool reported in `bench/raw/`; `bench/analyze.py` derives the
+  comparison and `bench/check_docs.py` fails when README/docs drift from it.
 
 ### Changed
 - README and real-world report say that the 82 % is a share of call sites,

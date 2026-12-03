@@ -6,21 +6,23 @@ The goal is not to criticise these projects (most of the hits are deliberate,
 protocol-mandated or already behind a migration plan) but to show what the
 tool does, and does not, see on real code.
 
-Scans were run on 2026-11-30 against the default branch, shallow clones, one
-core, `ianus --json --no-ignore <dir>`. Findings are from ianus 1.1.0 and are
-identical in 1.2.0; times are ianus 1.2.0, median of five runs from the
-[benchmark](benchmarks.md).
+Scans were run against the default branch (shallow clones, commits in the
+table), one core, `ianus --json --no-ignore <dir>`. Findings and times are
+from the current rule set (1.3.1 plus four unreleased `CALG_*` rules; 1.3.1 as
+released reports 327 findings in total instead of 331), times are the median
+of five runs from the [benchmark](benchmarks.md). The manual classification in
+the Precision section below was done on the earlier, smaller result set.
 
 | Project | Commit | C/C++ LOC | Files scanned | Time | Findings | Broken | HNDL | Signature | PQC-ready |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| curl | `bd9871a` | 304 k | 1 082 | 0.06 s | 16 | 11 | 3 | 2 | 0 |
-| nginx | `e76b674` | 259 k | 411 | 0.04 s | 13 | 8 | 3 | 2 | 0 |
-| OpenSSH portable | `7eb0ba1` | 205 k | 450 | 0.03 s | 93 | 30 | 37 | 13 | 13 |
-| Redis | `8a5b627` | 433 k | 856 | 0.08 s | 28 | 28 | 0 | 0 | 0 |
-| Git | `86e79b2` | 448 k | 990 | 0.09 s | 10 | 10 | 0 | 0 | 0 |
-| PostgreSQL | `e6671a7` | 1 816 k | 2 567 | 0.22 s | 10 | 10 | 0 | 0 | 0 |
+| curl | `bd9871a` | 304 k | 1 082 | 0.04 s | 115 | 55 | 5 | 55 | 0 |
+| nginx | `e76b674` | 259 k | 411 | 0.03 s | 18 | 8 | 8 | 2 | 0 |
+| OpenSSH portable | `7eb0ba1` | 205 k | 450 | 0.03 s | 126 | 31 | 48 | 34 | 13 |
+| Redis | `8a5b627` | 433 k | 856 | 0.06 s | 33 | 28 | 5 | 0 | 0 |
+| Git | `86e79b2` | 448 k | 990 | 0.07 s | 13 | 13 | 0 | 0 | 0 |
+| PostgreSQL | `e6671a7` | 1 816 k | 2 567 | 0.19 s | 26 | 24 | 2 | 0 | 0 |
 
-Throughput is about 6.9 million lines per second on a single core, so the scanner adds nothing
+Throughput is about 8.6 million lines per second on a single core, so the scanner adds nothing
 noticeable to a CI job.
 
 ## What was found
@@ -59,7 +61,7 @@ version-3/5 UUIDs in `uuid-ossp`).
 
 ## Precision
 
-All 170 findings (ianus 1.2.1; 1.3.1 reports 327 on the same trees, see [recall.md](recall.md)) were classified by looking at the reported line:
+All 170 findings of ianus 1.2.1 (the current rules report 331 on the same trees, see [recall.md](recall.md); the 161 added since were not classified one by one) were classified by looking at the reported line:
 
 | Category | Count | Share |
 |---|---:|---:|

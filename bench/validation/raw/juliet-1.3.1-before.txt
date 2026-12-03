@@ -1,0 +1,8 @@
+CWE      algo     bad found   good    FP   recall precision specificity
+CWE327   3DES      18     0     18     0     0.0%      n/a       100.0%
+CWE327   DES       18     0     18     0     0.0%      n/a       100.0%
+CWE327   RC5       18    18     18     0   100.0%    100.0%      100.0%
+CWE328   MD2       18    18     18     0   100.0%    100.0%      100.0%
+CWE328   MD5       18    18     18     0   100.0%    100.0%      100.0%
+CWE328   SHA1      18     0     18     0     0.0%      n/a       100.0%
+ALL               108    54    108     0    50.0%    100.0%      100.0%

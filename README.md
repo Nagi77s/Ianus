@@ -166,7 +166,7 @@ third_party/
 ## Results on real projects
 
 On curl, nginx, OpenSSH, Redis, Git and PostgreSQL (3.5 M lines in total),
-ianus runs at about 6.9 M lines/s on one core. 82 % of its findings are
+ianus runs at about 8.6 M lines/s on one core. 82 % of its findings are
 call sites of the algorithm, the rest declarations and macro aliases. That is
 a statement about *where* the algorithm appears, not about how many findings
 are vulnerabilities: a call to MD5 can be legitimate for a protocol or a
@@ -186,6 +186,15 @@ written by the author, so a perfect score on it proves little; the honest
 recall figure is the measurement on real projects below.
 See [docs/reference-suite.md](docs/reference-suite.md).
 
+## Independent validation
+
+On the NIST Juliet CWE327/328 cases (108 bad and 108 good regions, labeled by
+NIST), ianus 1.3.1 as released found 50 % of the bad ones: it had no rule for
+Windows `CALG_DES`, `CALG_3DES` and `CALG_SHA1`. After adding them, 100 %,
+which is no longer an independent figure. Precision and specificity were 100 %
+both times, on a suite that only covers six algorithms through the Windows
+API. Details and limits: [docs/validation.md](docs/validation.md).
+
 ## How much does it miss?
 
 On the same six projects, 1.3.0 reported 170 operational uses of third-party
@@ -198,18 +207,19 @@ all. Method, labels and limits: [docs/recall.md](docs/recall.md).
 
 ## Compared with grep and Semgrep
 
-Same 121 symbols, same six projects, one thread each
+Same 196 symbols, same six projects, one thread each
 ([full benchmark](docs/benchmarks.md)):
 
 | Tool | Time | Peak memory | What it reports |
 |---|---:|---:|---|
-| ripgrep | 0.14 s | 6.6 MiB | 480 lines, about 2/3 of the matches in comments, strings and log messages |
-| grep | 0.47 s | 4.3 MiB | same as ripgrep |
-| **ianus** | **0.50 s** | **2.7 MiB** | **170 lines; misses none of the code matches grep finds** |
-| Semgrep | 49.2 s | 228 MiB | 97 lines; drops real calls in files it cannot fully parse |
+| ripgrep | 0.10 s | 6.9 MiB | 642 lines, about half of them in comments and strings |
+| grep | 0.40 s | 6.6 MiB | same as ripgrep |
+| **ianus** | **0.40 s** | **2.7 MiB** | **326 lines; misses 2 of grep's code lines (a known macro limit)** |
+| Semgrep | 49.0 s | 219 MiB | 174 lines; drops real calls in files it cannot fully parse |
 
-ianus is as fast as grep, and its output can be acted on without reading two
-lines of noise for every real hit.
+ianus is as fast as grep, and its output can be acted on without reading a
+line of noise for every real hit. Raw per-run timings and the lines each tool
+reported are in [`bench/`](bench); `make bench-check` verifies these figures.
 
 ## How it works
 

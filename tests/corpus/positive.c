@@ -31,3 +31,10 @@ void post_quantum(void) {
     crypto_kem_mlkem768_enc(ct, ss, pk);   /* expect: crypto_kem_mlkem768_enc */
     wc_MlKemKey_Init(&key, 0, 0, 0);       /* expect: wc_MlKemKey_Init */
 }
+
+void windows_cryptoapi(void) {
+    CryptDeriveKey(prov, CALG_DES, hash, 0, &key);    /* expect: CALG_DES */
+    CryptDeriveKey(prov, CALG_3DES, hash, 0, &key);   /* expect: CALG_3DES */
+    CryptCreateHash(prov, CALG_SHA1, 0, 0, &hash);    /* expect: CALG_SHA1 */
+    CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash);
+}

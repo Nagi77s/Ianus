@@ -187,6 +187,97 @@ static const CryptoRule rules[] = {
     RULE("OQS_KEM_encaps",  "ML-KEM",         RISK_PQC_READY, 0, "Post-quantum KEM via liboqs (verify FIPS 203 parameter set)"),
     RULE("OQS_SIG_sign",    "ML-DSA/SLH-DSA", RISK_PQC_READY, 0, "Post-quantum signature via liboqs (verify FIPS 204/205 parameter set)"),
 
+
+    /* --- Added after the recall measurement (docs/recall.md) ------------- *
+     * Real uses in curl, nginx, OpenSSH, PostgreSQL and Redis that earlier
+     * versions did not see. Only names that actually appeared there. */
+
+    /* OpenSSL: TLS key exchange setters and key-generation parameters. */
+    RULE("SSL_CTX_set_tmp_dh",          "DH",    RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
+    RULE("SSL_CTX_set0_tmp_dh_pkey",    "DH",    RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
+    RULE("SSL_CTX_set_dh_auto",         "DH",    RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
+    RULE("SSL_CTX_set_ecdh_auto",       "ECDH",  RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
+    RULE("SSL_CTX_set_tmp_ecdh",        "ECDH",  RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
+    RULE("EC_GROUP_new_by_curve_name",  "ECC",   RISK_HNDL_CRITICAL, 0, MIG_EC_AUDIT),
+    RULE("EC_POINT_mul",                "ECC",   RISK_HNDL_CRITICAL, 0, MIG_EC_AUDIT),
+    RULE("EVP_PKEY_CTX_set_ec_paramgen_curve_nid", "ECC", RISK_HNDL_CRITICAL, 0, MIG_EC_AUDIT),
+    RULE("EVP_PKEY_CTX_set_rsa_keygen_bits",       "RSA", RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
+
+    /* OpenSSL: legacy ciphers selected by EVP and DES helpers. */
+    RULE("EVP_des_ede3_ecb",  "3DES",     RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM via EVP_aes_256_gcm()"),
+    RULE("EVP_bf_ecb",        "Blowfish", RISK_BROKEN_CLASSIC, 0, "Replace 64-bit block cipher with AES-256-GCM"),
+    RULE("EVP_bf_cfb",        "Blowfish", RISK_BROKEN_CLASSIC, 0, "Replace 64-bit block cipher with AES-256-GCM"),
+    RULE("EVP_cast5_ecb",     "CAST5",    RISK_BROKEN_CLASSIC, 0, "Replace 64-bit block cipher with AES-256-GCM"),
+    RULE("EVP_cast5_cbc",     "CAST5",    RISK_BROKEN_CLASSIC, 0, "Replace 64-bit block cipher with AES-256-GCM"),
+    RULE("DES_crypt",         "DES",      RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM via EVP_aes_256_gcm()"),
+    RULE("DES_set_odd_parity","DES",      RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM via EVP_aes_256_gcm()"),
+    RULE("NID_sha1",          "SHA-1",    RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+
+    /* Apple CommonCrypto SHA-1 (CC_SHA1_Init is above). */
+    RULE("CC_SHA1_Update",    "SHA-1",    RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("CC_SHA1_Final",     "SHA-1",    RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+
+    /* Mbed TLS: key type and algorithm constants. */
+    RULE("MBEDTLS_PK_RSA",             "RSA",   RISK_HNDL_CRITICAL, 0, "RSA key: audit role; encryption -> hybrid ML-KEM, signatures -> ML-DSA"),
+    RULE("MBEDTLS_PK_ALG_ECDSA",       "ECDSA", RISK_QUANTUM_SIG,   0, MIG_MLDSA),
+    RULE("PSA_ALG_RSA_PKCS1V15_SIGN",  "RSA",   RISK_QUANTUM_SIG,   0, MIG_MLDSA),
+
+    /* GnuTLS PKCS#12/PBES2 encryption choices. */
+    RULE("GNUTLS_PKCS_USE_PKCS12_3DES",    "3DES", RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM via EVP_aes_256_gcm()"),
+    RULE("GNUTLS_PKCS_USE_PBES2_3DES",     "3DES", RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM via EVP_aes_256_gcm()"),
+    RULE("GNUTLS_PKCS_USE_PKCS12_ARCFOUR", "RC4",  RISK_BROKEN_CLASSIC, 0, MIG_AEAD),
+    RULE("GNUTLS_PKCS_USE_PKCS12_RC2_40",  "RC2",  RISK_BROKEN_CLASSIC, 0, MIG_AEAD),
+
+    /* libssh2 and libcurl host key types. */
+    RULE("LIBSSH2_HOSTKEY_TYPE_RSA",            "RSA",   RISK_QUANTUM_SIG,   0, MIG_MLDSA),
+    RULE("LIBSSH2_HOSTKEY_TYPE_DSS",            "DSA",   RISK_BROKEN_CLASSIC, 0, "DSA is withdrawn (FIPS 186-5); migrate to Ed25519 now, ML-DSA long term"),
+    RULE("LIBSSH2_HOSTKEY_TYPE_ECDSA_256",      "ECDSA", RISK_QUANTUM_SIG,   0, MIG_MLDSA),
+    RULE("LIBSSH2_HOSTKEY_TYPE_ECDSA_384",      "ECDSA", RISK_QUANTUM_SIG,   0, MIG_MLDSA),
+    RULE("LIBSSH2_HOSTKEY_TYPE_ECDSA_521",      "ECDSA", RISK_QUANTUM_SIG,   0, MIG_MLDSA),
+    RULE("LIBSSH2_KNOWNHOST_KEY_ECDSA_256",     "ECDSA", RISK_QUANTUM_SIG,   0, MIG_MLDSA),
+    RULE("LIBSSH2_KNOWNHOST_KEY_ECDSA_384",     "ECDSA", RISK_QUANTUM_SIG,   0, MIG_MLDSA),
+    RULE("LIBSSH2_KNOWNHOST_KEY_ECDSA_521",     "ECDSA", RISK_QUANTUM_SIG,   0, MIG_MLDSA),
+    RULE("CURLKHTYPE_RSA",    "RSA",   RISK_QUANTUM_SIG,    0, MIG_MLDSA),
+    RULE("CURLKHTYPE_ECDSA",  "ECDSA", RISK_QUANTUM_SIG,    0, MIG_MLDSA),
+    RULE("CURLKHTYPE_DSS",    "DSA",   RISK_BROKEN_CLASSIC, 0, "DSA is withdrawn (FIPS 186-5); migrate to Ed25519 now, ML-DSA long term"),
+
+    /* Second batch, from the corrected candidate list: wolfSSL, nettle,
+     * libsodium-style names, Windows CryptoAPI and CNG, and the MD5 and
+     * Ed25519 constants of libssh2 and libcurl. */
+    RULE("crypto_sign_ed25519_detached", "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("crypto_sign_ed25519_verify_detached", "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("crypto_sign_ed25519_seed_keypair", "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("crypto_scalarmult_curve25519", "X25519", RISK_HNDL_CRITICAL, 0, MIG_MLKEM),
+    RULE("wc_ed25519_init", "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("wc_ed25519_make_public", "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("wc_ed25519_import_private_key", "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("wc_ed25519_import_private_only", "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("nettle_ed25519_sha512_sign", "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("nettle_ed25519_sha512_public_key", "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("wc_Md5", "MD5", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("wc_Md5Update", "MD5", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("wc_Md5Final", "MD5", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("CC_MD5_Update", "MD5", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("CC_MD5_Final", "MD5", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("NID_md5", "MD5", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("BCRYPT_MD5_ALGORITHM", "MD5", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("kCCHmacAlgMD5", "MD5", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("CALG_MD2", "MD2", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("CALG_MD4", "MD4", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("CALG_MD5", "MD5", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("CALG_HUGHES_MD5", "MD5", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("CALG_RC2", "RC2", RISK_BROKEN_CLASSIC, 0, MIG_AEAD),
+    RULE("CALG_RC4", "RC4", RISK_BROKEN_CLASSIC, 0, MIG_AEAD),
+    RULE("CALG_RC5", "RC5", RISK_BROKEN_CLASSIC, 0, MIG_AEAD),
+    RULE("CALG_3DES_112", "3DES", RISK_BROKEN_CLASSIC, 0, "Migrate to AES-256-GCM via EVP_aes_256_gcm()"),
+    RULE("CALG_DSS_SIGN", "DSA", RISK_BROKEN_CLASSIC, 0, "DSA is withdrawn (FIPS 186-5); migrate to Ed25519 now, ML-DSA long term"),
+    RULE("LIBSSH2_HOSTKEY_TYPE_ED25519", "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("LIBSSH2_KNOWNHOST_KEY_ED25519", "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("CURLKHTYPE_ED25519", "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("CURLHTTPSIG_ED25519", "Ed25519", RISK_QUANTUM_SIG, 0, MIG_MLDSA),
+    RULE("LIBSSH2_HOSTKEY_HASH_MD5", "MD5", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("SSH_PUBLICKEY_HASH_MD5", "MD5", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
+    RULE("CURLOPT_SSH_HOST_PUBLIC_KEY_MD5", "MD5", RISK_BROKEN_CLASSIC, 0, MIG_SHA2),
     {NULL, 0, NULL, RISK_BROKEN_CLASSIC, 0, NULL, PQ_NONE}
 };
 
@@ -314,7 +405,7 @@ static const NameRule nameRules[] = {
  *
  * The table is a static array, not a malloc()ed dictionary: we know the
  * number of entries at compile time, so there is nothing to grow or free.
- * 512 slots keep the load factor under 50% for the ~140 entries, where
+ * 512 slots keep the load factor under 50% for the ~230 entries, where
  * linear probing chains stay very short. */
 #define SYMBOL_TABLE_SIZE 512   /* Must be a power of two, see the '&'. */
 

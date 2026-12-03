@@ -16,6 +16,7 @@ of the four.
 
 ## Setup
 
+- (The 1.3.1 rules added after the [recall measurement](recall.md) are not part of this comparison: it was run on the 121-symbol rule set of 1.2.1 to 1.3.0.)
 - All four tools look for the **same 121 symbols**: the identifier rules
   compiled into ianus (`src/rules.c`). grep and ripgrep use them as one
   whole-word alternation; Semgrep gets one generated rule

@@ -59,7 +59,7 @@ version-3/5 UUIDs in `uuid-ossp`).
 
 ## Precision
 
-All 170 findings were classified by looking at the reported line:
+All 170 findings (ianus 1.2.1; 1.3.1 reports 327 on the same trees, see [recall.md](recall.md)) were classified by looking at the reported line:
 
 | Category | Count | Share |
 |---|---:|---:|

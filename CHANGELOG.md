@@ -3,6 +3,17 @@
 All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Reference suite (`tests/corpus/`, `make corpus`, run in CI): labeled
+  positive, negative and known-limit cases with expected findings, precision
+  and recall for ianus and for `grep -w` on the same files.
+
+### Changed
+- README and real-world report say that the 82 % is a share of call sites,
+  not of vulnerabilities.
+
 ## [1.3.1] - 2026-12-03
 
 ### Added

@@ -13,7 +13,7 @@ cbom.json
 
 # Generated reports
 *.sarif
-corpus/
+/corpus/
 crash-*
 
 # Benchmark helper binary

@@ -166,11 +166,25 @@ third_party/
 ## Results on real projects
 
 On curl, nginx, OpenSSH, Redis, Git and PostgreSQL (3.5 M lines in total),
-ianus runs at about 6.9 M lines/s on one core, and 82 % of its findings are
-real call sites (the rest are declarations and macro aliases). It correctly
+ianus runs at about 6.9 M lines/s on one core. 82 % of its findings are
+call sites of the algorithm, the rest declarations and macro aliases. That is
+a statement about *where* the algorithm appears, not about how many findings
+are vulnerabilities: a call to MD5 can be legitimate for a protocol or a
+checksum, and deciding that is left to a human. It correctly
 picks out OpenSSH's hybrid `mlkem768x25519` key exchange next to the
 classical algorithms kept for compatibility. Full write-up, including the
 false positives and blind spots: [docs/real-world-scans.md](docs/real-world-scans.md).
+
+## Reference suite
+
+[`tests/corpus/`](tests/corpus) holds files whose every line is labeled with
+the findings it must produce: positive cases, negative cases (comments,
+strings, enum values, look-alike identifiers) and documented limits, each
+checked in CI with `make corpus`. It prints precision and recall for ianus and,
+on the same files, for `grep -w`. It is a specification and a regression test
+written by the author, so a perfect score on it proves little; the honest
+recall figure is the measurement on real projects below.
+See [docs/reference-suite.md](docs/reference-suite.md).
 
 ## How much does it miss?
 

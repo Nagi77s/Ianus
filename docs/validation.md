@@ -31,7 +31,7 @@ separately because they fail separately.
 | Version | Recall | Precision | Specificity |
 |---|---:|---:|---:|
 | ianus 1.3.1 (as released) | 54/108 = 50.0% | 54/54 = 100% | 108/108 = 100% |
-| current (4 rules added) | 108/108 = 100% | 108/108 = 100% | 108/108 = 100% |
+| 1.3.2 (4 rules added) | 108/108 = 100% | 108/108 = 100% | 108/108 = 100% |
 
 The first run found a real gap: Windows CryptoAPI `CALG_DES`, `CALG_3DES` and
 `CALG_SHA1` had no rule, so DES, 3DES and SHA-1 cases were missed entirely

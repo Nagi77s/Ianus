@@ -23,8 +23,8 @@ headline figure in the README or these docs drifts from them.
 
 ## Setup
 
-- The rule set is the one on `main` after the Juliet validation: 1.3.1 plus
-  four Windows `CALG_*` rules, **196 identifier symbols**. (The earlier
+- The rule set is the one on `main` after the Juliet validation: 1.3.2 (1.3.1 plus
+  four Windows `CALG_*` rules), **196 identifier symbols**. (The earlier
   version of this page used the 121 symbols of 1.2.x; those numbers are
   superseded, not mixed in.) All four tools look for the **same 196 symbols**: the identifier rules
   compiled into ianus (`src/rules.c`). grep and ripgrep use them as one
@@ -44,8 +44,7 @@ headline figure in the README or these docs drifts from them.
   numbers were discarded.
 - Output always goes to a pipe. (GNU grep stops at the first match per file
   when its output is `/dev/null`, which would make it look faster than it is.)
-- Machine: 2 vCPU Intel Xeon @ 2.30 GHz, Linux 6.18. Versions: ianus 1.3.1 plus
-  the unreleased rules above, GNU grep 3.11, ripgrep 15.1.0, Semgrep 1.187.0.
+- Machine: 2 vCPU Intel Xeon @ 2.30 GHz, Linux 6.18. Versions: ianus 1.3.2, GNU grep 3.11, ripgrep 15.1.0, Semgrep 1.187.0.
   Run on 2026-12-03. The machine and versions are also in `results.json`.
 
 ## Speed and memory

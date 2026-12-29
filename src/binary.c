@@ -64,12 +64,20 @@ BinFormat binDetect(const uint8_t *buf, size_t len) {
     if (buf[0] == 0x7F && buf[1] == 'E' && buf[2] == 'L' && buf[3] == 'F') {
         /* Byte 4 is the class: 2 means 64 bit. 32 bit ELF is rare today
          * and not supported. */
-        if (len >= 5 && buf[4] != 2) return BIN_NONE;
+        if (len >= 5 && buf[4] != 2) return BIN_UNSUPPORTED;
         return BIN_ELF64;
     }
 
     uint32_t magic = readU32(buf, 0);
     if (magic == 0xFEEDFACF || magic == 0xCFFAEDFE) return BIN_MACHO64;
+    if (magic == 0xFEEDFACE || magic == 0xCEFAEDFE ||
+        (len >= 8 && memcmp(buf, "!<arch>\n", 8) == 0)) return BIN_UNSUPPORTED;
+
+    if (len >= 64 && buf[0] == 'M' && buf[1] == 'Z') {
+        uint32_t peoff = readU32(buf + 60, 0);
+        if (rangeOk(len, peoff, 4) && memcmp(buf + peoff, "PE\0\0", 4) == 0)
+            return BIN_UNSUPPORTED;
+    }
 
     /* Universal (Fat) Mach-O files start with CAFEBABE, and so do Java
      * class files. The next word tells them apart: Fat headers store the
@@ -107,6 +115,7 @@ static int scanElf64(const uint8_t *buf, size_t len,
     if (shnum > len / shentsize) return 0;
     if (!rangeOk(len, shoff, (uint64_t)shnum * shentsize)) return 0;
 
+    int foundTable = 0, complete = 1;
     for (uint16_t i = 0; i < shnum; i++) {
         const uint8_t *sh = buf + shoff + (size_t)i * shentsize;
         uint32_t type = readU32(sh + 4, be);
@@ -117,15 +126,18 @@ static int scanElf64(const uint8_t *buf, size_t len,
         uint32_t link = readU32(sh + 40, be);   /* Its string table. */
         uint64_t entsize = readU64(sh + 56, be);
 
-        if (entsize < 24 || symsize < entsize) continue;
-        if (!rangeOk(len, symoff, symsize)) continue;
-        if (link >= shnum) continue;
+        if (entsize < 24 || symsize % entsize != 0 || symsize < entsize ||
+            !rangeOk(len, symoff, symsize) || link >= shnum) {
+            complete = 0;
+            continue;
+        }
 
         const uint8_t *strsh = buf + shoff + (size_t)link * shentsize;
-        if (readU32(strsh + 4, be) != SHT_STRTAB) continue;
+        if (readU32(strsh + 4, be) != SHT_STRTAB) { complete = 0; continue; }
         uint64_t stroff = readU64(strsh + 24, be);
         uint64_t strsize = readU64(strsh + 32, be);
-        if (strsize == 0 || !rangeOk(len, stroff, strsize)) continue;
+        if (strsize == 0 || !rangeOk(len, stroff, strsize)) { complete = 0; continue; }
+        foundTable = 1;
 
         const uint8_t *strtab = buf + stroff;
         uint64_t nsyms = symsize / entsize;
@@ -134,14 +146,15 @@ static int scanElf64(const uint8_t *buf, size_t len,
             const uint8_t *sym = buf + symoff + j * entsize;
             uint32_t name = readU32(sym, be);
             uint16_t shndx = readU16(sym + 6, be);
-            if (name == 0 || name >= strsize) continue;
+            if (name == 0) continue;
+            if (name >= strsize) { complete = 0; continue; }
 
             /* The name must be NUL terminated inside the string table.
              * memchr() bounded by what is left guarantees we never read
              * past it, even if the terminator is missing. */
             const uint8_t *s = strtab + name;
             const uint8_t *nul = memchr(s, '\0', strsize - name);
-            if (nul == NULL) continue;
+            if (nul == NULL) { complete = 0; continue; }
             size_t slen = (size_t)(nul - s);
 
             /* GNU symbol versioning appends "@VERSION" (MD5_Init@OPENSSL_3.0)
@@ -152,7 +165,7 @@ static int scanElf64(const uint8_t *buf, size_t len,
             if (slen > 0) cb((const char *)s, slen, shndx == SHN_UNDEF, privdata);
         }
     }
-    return 1;
+    return foundTable && complete;
 }
 
 /* ================================= Mach-O ================================= */
@@ -183,15 +196,17 @@ static int scanMachO64(const uint8_t *buf, size_t len,
     uint64_t off = 32;
     uint64_t end = 32 + (uint64_t)sizeofcmds;
 
+    int foundTable = 0, complete = 1;
     for (uint32_t i = 0; i < ncmds; i++) {
-        if (end - off < 8) break;
+        if (end - off < 8) return 0;
         uint32_t cmd = readU32(buf + off, be);
         uint32_t cmdsize = readU32(buf + off + 4, be);
         /* A command smaller than its own header would make us loop
          * forever on the same offset. */
-        if (cmdsize < 8 || cmdsize > end - off) break;
+        if (cmdsize < 8 || cmdsize > end - off) return 0;
 
-        if (cmd == LC_SYMTAB && cmdsize >= 24) {
+        if (cmd == LC_SYMTAB) {
+            if (cmdsize < 24) { complete = 0; off += cmdsize; continue; }
             uint32_t symoff = readU32(buf + off + 8, be);
             uint32_t nsyms = readU32(buf + off + 12, be);
             uint32_t stroff = readU32(buf + off + 16, be);
@@ -200,6 +215,7 @@ static int scanMachO64(const uint8_t *buf, size_t len,
             if (nsyms > 0 && strsize > 0 && nsyms <= len / NLIST64_SIZE &&
                 rangeOk(len, symoff, (uint64_t)nsyms * NLIST64_SIZE) &&
                 rangeOk(len, stroff, strsize)) {
+                foundTable = 1;
                 const uint8_t *strtab = buf + stroff;
                 for (uint32_t j = 0; j < nsyms; j++) {
                     const uint8_t *nl = buf + symoff + (size_t)j * NLIST64_SIZE;
@@ -208,11 +224,12 @@ static int scanMachO64(const uint8_t *buf, size_t len,
 
                     if (type & N_STAB) continue;
                     int isImport = (type & N_TYPE) == N_UNDF;
-                    if (strx == 0 || strx >= strsize) continue;
+                    if (strx == 0) continue;
+                    if (strx >= strsize) { complete = 0; continue; }
 
                     const uint8_t *s = strtab + strx;
                     const uint8_t *nul = memchr(s, '\0', strsize - strx);
-                    if (nul == NULL) continue;
+                    if (nul == NULL) { complete = 0; continue; }
 
                     size_t slen = (size_t)(nul - s);
                     if (slen > 1 && s[0] == '_') {
@@ -221,11 +238,13 @@ static int scanMachO64(const uint8_t *buf, size_t len,
                     }
                     if (slen > 0) cb((const char *)s, slen, isImport, privdata);
                 }
+            } else {
+                complete = 0;
             }
         }
         off += cmdsize;
     }
-    return 1;
+    return foundTable && complete && off == end;
 }
 
 /* A Universal binary is a small header followed by one Mach-O per
@@ -239,20 +258,21 @@ static int scanMachOFat(const uint8_t *buf, size_t len,
     if (nfat == 0 || nfat > 16) return 0;
     if (!rangeOk(len, 8, (uint64_t)nfat * 20)) return 0;
 
-    int scanned = 0;
+    int complete = 1;
     for (uint32_t i = 0; i < nfat; i++) {
         const uint8_t *arch = buf + 8 + (size_t)i * 20;
         uint32_t sliceOff = readU32(arch + 8, 1);
         uint32_t sliceSize = readU32(arch + 12, 1);
-        if (sliceOff < 8 || sliceSize < 32) continue;
-        if (!rangeOk(len, sliceOff, sliceSize)) continue;
-        if (scanMachO64(buf + sliceOff, sliceSize, cb, privdata)) scanned = 1;
+        if (sliceOff < 8 + nfat * 20 || sliceSize < 32 ||
+            !rangeOk(len, sliceOff, sliceSize)) { complete = 0; continue; }
+        if (!scanMachO64(buf + sliceOff, sliceSize, cb, privdata)) complete = 0;
     }
-    return scanned;
+    return complete;
 }
 
 /* Call 'cb' for every named symbol of the binary in 'buf'. Return 1 if the
- * format was recognized and read, 0 otherwise. */
+ * supported symbol tables were read without a detected error, 0 otherwise.
+ * A failure can still have produced partial findings. */
 int binScan(const uint8_t *buf, size_t len, binSymbolCallback *cb,
             void *privdata) {
     if (buf == NULL || cb == NULL) return 0;

@@ -130,7 +130,9 @@ tier.
 Vulnerable cryptography was found.
 .TP
 .B 2
-Usage error or I/O error.
+Usage error, I/O error or detected incomplete scan (including oversized
+candidate files or unscannable recognized binaries). Partial findings may
+still be emitted; a successful scan does not guarantee crypto coverage.
 .SH EXAMPLES
 .nf
 ianus src/

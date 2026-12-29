@@ -369,6 +369,23 @@ static void testBinaryElfAndMacho(void) {
     findingListInit(&badList);
     ASSERT_EQ(binScan(badElf, sizeof(badElf), testBinCollect, &badList), 0, "reject overflow ELF");
     findingListFree(&badList);
+
+    /* Valid header alone is not a successful symbol inventory. */
+    findingListInit(&badList);
+    putLe64(elf + 64 + 24, UINT64_MAX);
+    ASSERT_EQ(binScan(elf, sizeof(elf), testBinCollect, &badList), 0,
+              "reject invalid ELF symbol table");
+    putLe32(macho + 44, UINT32_MAX);
+    ASSERT_EQ(binScan(macho, sizeof(macho), testBinCollect, &badList), 0,
+              "reject invalid Mach-O symbol table");
+    putBe32(fat + 4, 2u);
+    ASSERT_EQ(binScan(fat, sizeof(fat), testBinCollect, &badList), 0,
+              "reject incomplete Fat slice inventory");
+    elf[4] = 1u;
+    ASSERT_EQ(binDetect(elf, sizeof(elf)), BIN_UNSUPPORTED, "ELF32 is unsupported");
+    ASSERT_EQ(binScan(elf, sizeof(elf), testBinCollect, &badList), 0,
+              "unsupported ELF32 cannot be clean");
+    findingListFree(&badList);
 }
 
 static void testMultiLibraryAndPqcDispatch(void) {

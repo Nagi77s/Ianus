@@ -43,9 +43,10 @@ runs:
         SCAN_PATHS: ${{ inputs.path }}
         CBOM_FILE: ${{ inputs.cbom-file }}
       run: |
-        # shellcheck disable=SC2086
-        "$IANUS" --sarif --fail-on never $SCAN_PATHS > ianus.sarif
-        "$IANUS" --cbom  --fail-on never $SCAN_PATHS > "$CBOM_FILE"
+        # Whitespace-separated paths are literal arguments, not flags or globs.
+        read -r -a paths <<< "${SCAN_PATHS//$'\n'/ }"
+        "$IANUS" --sarif --fail-on never -- "${paths[@]}" > ianus.sarif
+        "$IANUS" --cbom  --fail-on never -- "${paths[@]}" > "$CBOM_FILE"
         echo "sarif-file=ianus.sarif" >> "$GITHUB_OUTPUT"
 
     - name: Upload SARIF to code scanning
@@ -62,5 +63,5 @@ runs:
         SCAN_PATHS: ${{ inputs.path }}
         FAIL_ON: ${{ inputs.fail-on }}
       run: |
-        # shellcheck disable=SC2086
-        "$IANUS" --fail-on "$FAIL_ON" $SCAN_PATHS
+        read -r -a paths <<< "${SCAN_PATHS//$'\n'/ }"
+        "$IANUS" --fail-on "$FAIL_ON" -- "${paths[@]}"

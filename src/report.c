@@ -109,6 +109,7 @@ void reportText(FILE *out, const FindingList *list, size_t filesScanned,
         }
     }
 
+    if (list->scanIncomplete) fprintf(out, "ianus: incomplete scan; findings are partial\n");
     if (quiet) return;
     size_t n[4];
     countByRisk(list, n);
@@ -139,6 +140,7 @@ void reportJson(FILE *out, const FindingList *list, size_t filesScanned) {
     fprintf(out, "  \"version\": \"%s\",\n", IANUS_VERSION);
     fprintf(out, "  \"summary\": {\n");
     fprintf(out, "    \"files_scanned\": %zu,\n", filesScanned);
+    fprintf(out, "    \"scan_complete\": %s,\n", list->scanIncomplete ? "false" : "true");
     fprintf(out, "    \"total_findings\": %zu,\n", list->count);
     fprintf(out, "    \"broken_classic\": %zu,\n", n[RISK_BROKEN_CLASSIC]);
     fprintf(out, "    \"hndl_critical\": %zu,\n", n[RISK_HNDL_CRITICAL]);
@@ -333,6 +335,7 @@ void reportCbom(FILE *out, const FindingList *list, size_t filesScanned) {
     fprintf(out, "    },\n");
     fprintf(out, "    \"properties\": [\n");
     fprintf(out, "      { \"name\": \"ianus:files-scanned\", \"value\": \"%zu\" },\n", filesScanned);
+    fprintf(out, "      { \"name\": \"ianus:scan-complete\", \"value\": \"%s\" },\n", list->scanIncomplete ? "false" : "true");
     fprintf(out, "      { \"name\": \"ianus:total-occurrences\", \"value\": \"%zu\" },\n", list->count);
     fprintf(out, "      { \"name\": \"ianus:agility-fixed\", \"value\": \"%zu\" },\n", list->agility.fixedSites);
     fprintf(out, "      { \"name\": \"ianus:agility-selectable\", \"value\": \"%zu\" }\n", list->agility.selectableSites);
@@ -526,6 +529,7 @@ void reportSarif(FILE *out, const FindingList *list) {
     }
 
     fprintf(out, "          ]\n        }\n      },\n");
+    fprintf(out, "      \"invocations\": [{ \"executionSuccessful\": %s }],\n", list->scanIncomplete ? "false" : "true");
     fprintf(out, "      \"results\": [");
 
     for (size_t i = 0; i < list->count; i++) {

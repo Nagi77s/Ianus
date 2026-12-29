@@ -7,7 +7,7 @@
 will break, and get a CycloneDX CBOM and GitHub code-scanning alerts for it.**
 
 ianus is a small, zero-dependency C99 scanner. Point it at a source tree,
-a shared library or an executable; it reports every use of MD5, SHA-1, DES,
+a shared library or an executable; it detects references to known APIs for MD5, SHA-1, DES,
 RSA, (EC)DH, ECDSA, Ed25519 and friends, ranks them by how urgently they need
 to migrate, and inventories the post-quantum primitives (ML-KEM, ML-DSA,
 SLH-DSA, hybrid TLS groups) that are already in place.
@@ -134,10 +134,46 @@ CBOM and SARIF output is validated against the official JSON schemas in CI.
 |---|---|
 | 0 | No finding at or above the `--fail-on` tier (default `signature`, i.e. any vulnerable finding) |
 | 1 | Vulnerable cryptography found |
-| 2 | Usage or I/O error |
+| 2 | Usage, I/O or detected incomplete scan error |
 
 `--fail-on broken` lets a team block only on classically broken crypto while
 it plans the post-quantum migration. PQC-ready findings never fail a build.
+
+### Scan integrity
+
+Exit 2 takes precedence over findings, including with `--fail-on never`.
+Oversized candidate files (over 64 MiB), detected I/O errors, and recognized
+binaries with unsupported, absent or malformed symbol tables make the scan
+incomplete. Other files are still scanned and partial findings are retained.
+JSON reports include `summary.scan_complete`; CBOM metadata includes
+`ianus:scan-complete`; SARIF sets invocation `executionSuccessful`.
+
+A complete scan only means no such error was detected **within the selected
+files and supported analysis**. It is not a guarantee of crypto coverage or
+absence of vulnerable crypto. Ignore rules, symlinks inside directories,
+unselected file types, stripped static code, unknown APIs and lexer limits
+still apply. Always check the process exit status before using a report.
+
+### Compare inventories in CI
+
+The optional Python 3 standard-library helper compares two completed JSON
+inventories and gates newly added findings rather than existing debt:
+
+```sh
+# Generate both reports with the same Ianus build, options and relative paths.
+ianus --json --fail-on never src/ > baseline.json
+# After changing the code (or in another checkout with the same relative paths):
+ianus --json --fail-on never src/ > current.json
+python3 tools/ianus_diff.py baseline.json current.json --fail-on signature
+```
+
+The comparison counts occurrences by path, kind, symbol, algorithm, tier and
+PQC form, ignoring line/column shifts. A file rename or different scan roots
+appear as added/removed findings; a move within one file can be masked by
+another removal/addition of the same symbol. It is an inventory delta, not a
+proof of code identity. Exit 1 means new policy findings; exit 2 means invalid,
+incomplete or version-incompatible reports. Old reports without the
+completeness field must be regenerated. See [docs/pilot.md](docs/pilot.md).
 
 ### Hybrid or ML-KEM alone
 

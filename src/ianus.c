@@ -40,7 +40,7 @@ static void usage(FILE *out) {
             "Exit codes:\n"
             "  0  No finding at or above the --fail-on tier\n"
             "  1  Vulnerable cryptographic primitives found\n"
-            "  2  I/O or usage error\n");
+            "  2  Incomplete scan, I/O or usage error\n");
 }
 
 /* Turn the --fail-on argument into a tier. "never" becomes -1, which no
@@ -153,6 +153,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < npaths; i++)
         if (walkPath(paths[i], &opt, &findings, &filesScanned) != 0) ioError = 1;
 
+    findings.scanIncomplete = ioError;
     switch (format) {
     case OUT_CBOM:  reportCbom(stdout, &findings, filesScanned); break;
     case OUT_SARIF: reportSarif(stdout, &findings); break;
@@ -160,6 +161,10 @@ int main(int argc, char **argv) {
     default:        reportText(stdout, &findings, filesScanned, quiet); break;
     }
 
+    if (fflush(stdout) == EOF || ferror(stdout)) {
+        fprintf(stderr, "ianus: could not write complete report\n");
+        ioError = 1;
+    }
     if (ioError)
         exitCode = EXIT_IO_ERROR;
     else if (failOn >= 0 && findingListFails(&findings, (RiskTier)failOn))

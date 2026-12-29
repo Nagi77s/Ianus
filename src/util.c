@@ -40,6 +40,7 @@ void findingListInit(FindingList *list) {
     list->items = NULL;
     list->count = 0;
     list->capacity = 0;
+    list->scanIncomplete = 0;
     list->agility.fixedSites = 0;
     list->agility.selectableSites = 0;
 }

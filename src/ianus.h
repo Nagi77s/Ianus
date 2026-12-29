@@ -160,6 +160,7 @@ typedef struct {
     size_t count;
     size_t capacity;
     AgilityStats agility;
+    int scanIncomplete;     /* Detected scan error, not a coverage guarantee. */
 } FindingList;
 
 void *xmalloc(size_t size);
@@ -183,7 +184,8 @@ typedef enum {
     BIN_NONE = 0,
     BIN_ELF64,
     BIN_MACHO64,
-    BIN_MACHO_FAT
+    BIN_MACHO_FAT,
+    BIN_UNSUPPORTED
 } BinFormat;
 
 /* Called once for every named symbol. isImport is 1 when the binary uses
@@ -225,7 +227,7 @@ typedef struct {
 
 int walkPath(const char *path, const ScanOptions *opt, FindingList *out,
              size_t *filesScanned);
-void walkBinary(const char *path, const uint8_t *buf, size_t len,
+int walkBinary(const char *path, const uint8_t *buf, size_t len,
                 int includeExports, FindingList *out);
 
 /* ------------------------------- Reports -------------------------------- */

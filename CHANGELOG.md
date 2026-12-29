@@ -5,6 +5,22 @@ All notable changes are listed here. The project follows
 
 ## [Unreleased]
 
+### Added
+- Report scan completeness in text, JSON, CycloneDX and SARIF.
+- Optional Python 3 inventory delta CLI (`tools/ianus_diff.py`): compare
+  complete reports and gate new findings without counting line shifts.
+- First-user pilot evaluation guide and regression tests.
+
+### Fixed
+- Detected oversized inputs, incomplete recognized binary symbol scans and
+  explicit nonregular paths now return exit 2 rather than looking clean.
+- Preserve partial findings and count only successfully scanned files.
+- Detect short reads, directory read failures and report write failures;
+  avoid blocking on a FIFO swapped in for a file and reject final-component
+  symlink races for recursive file opens.
+- Pass Action scan paths as literal arguments after `--` rather than expanding
+  globs or interpreting path names as CLI options.
+
 ## [1.3.2] - 2026-12-03
 
 ### Added

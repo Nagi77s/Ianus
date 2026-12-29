@@ -40,7 +40,10 @@ fuzz: fuzz/fuzz_ianus.c $(MODULES) $(HEADERS)
 corpus: ianus
 	python3 tests/corpus/run.py ./ianus
 
-check: test e2e corpus bench-check
+diff-test:
+	python3 tests/test_diff.py
+
+check: test e2e corpus diff-test bench-check
 
 clean:
 	rm -f ianus test_ianus fuzz_ianus

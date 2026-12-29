@@ -6,10 +6,15 @@
  * mode bits, before a file is opened: a large tree has many files we should
  * never read, and pruning ignored directories early saves the most time. */
 
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L     /* lstat(), fileno(). */
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -49,43 +54,56 @@ static int isLibraryFile(const char *name) {
 }
 
 /* Read a whole regular file into memory. Return 0 on success (an empty file
- * gives *buf = NULL, *len = 0), 1 if the file was skipped, -1 on error.
+ * gives *buf = NULL, *len = 0), -1 on error.
  *
  * We check type and size with fstat() on the file we already opened, not
  * with stat() on the path before opening it. Between a stat() and an open()
  * the file could be replaced, for example by a symlink to /dev/zero, and we
  * would read something we never checked (a "TOCTOU" race). */
-static int readFile(const char *path, char **buf, size_t *len) {
+static int readFile(const char *path, char **buf, size_t *len, int follow) {
     *buf = NULL;
     *len = 0;
 
-    FILE *fp = fopen(path, "rb");
-    if (fp == NULL) {
+    /* Nonblocking prevents a replaced regular file becoming a blocking FIFO.
+     * Only explicitly named roots may follow a final-component symlink. */
+    int fd = open(path, O_RDONLY | O_NONBLOCK | (follow ? 0 : O_NOFOLLOW));
+    if (fd < 0) {
         fprintf(stderr, "ianus: cannot open '%s': %s\n", path, strerror(errno));
         return -1;
     }
 
+    FILE *fp = fdopen(fd, "rb");
+    if (!fp) { close(fd); fprintf(stderr, "ianus: fdopen failed on '%s'\n", path); return -1; }
     int rc = -1;
     struct stat st;
     if (fstat(fileno(fp), &st) != 0) {
         fprintf(stderr, "ianus: fstat failed on '%s': %s\n", path, strerror(errno));
         goto done;
     }
-    if (!S_ISREG(st.st_mode)) { rc = 1; goto done; }
-    if (st.st_size < 0) goto done;
-    if (st.st_size == 0) { rc = 0; goto done; }
+    if (!S_ISREG(st.st_mode)) {
+        fprintf(stderr, "ianus: not a regular file: '%s'\n", path);
+        goto done;
+    }
+    if (st.st_size < 0) {
+        fprintf(stderr, "ianus: invalid file size on '%s'\n", path);
+        goto done;
+    }
+    if (st.st_size == 0) {
+        if (fgetc(fp) == EOF && !ferror(fp)) rc = 0;
+        else fprintf(stderr, "ianus: read error or file size changed on '%s'\n", path);
+        goto done;
+    }
     if ((uintmax_t)st.st_size > MAX_FILE_SIZE) {
         fprintf(stderr, "ianus: skipping oversized file '%s' (> %lu MiB)\n",
                 path, MAX_FILE_SIZE / (1024 * 1024));
-        rc = 1;
         goto done;
     }
 
     size_t size = (size_t)st.st_size;
     char *data = xmalloc(size);
     size_t nread = fread(data, 1, size, fp);
-    if (ferror(fp)) {
-        fprintf(stderr, "ianus: read error on '%s': %s\n", path, strerror(errno));
+    if (ferror(fp) || nread != size || fgetc(fp) != EOF || ferror(fp)) {
+        fprintf(stderr, "ianus: read error or file size changed on '%s': %s\n", path, strerror(errno));
         free(data);
         goto done;
     }
@@ -131,7 +149,7 @@ static void onBinarySymbol(const char *sym, size_t len, int isImport,
 }
 
 /* Report the crypto symbols of the binary in 'buf'. */
-void walkBinary(const char *path, const uint8_t *buf, size_t len,
+int walkBinary(const char *path, const uint8_t *buf, size_t len,
                 int includeExports, FindingList *out) {
     BinaryScan bs;
     bs.path = path;
@@ -142,8 +160,9 @@ void walkBinary(const char *path, const uint8_t *buf, size_t len,
         fprintf(stderr, "ianus: out of memory\n");
         exit(EXIT_IO_ERROR);
     }
-    binScan(buf, len, onBinarySymbol, &bs);
+    int complete = binScan(buf, len, onBinarySymbol, &bs);
     free(bs.seen);
+    return complete;
 }
 
 /* Read one file and scan it. A file is treated as a binary if its content
@@ -154,15 +173,19 @@ void walkBinary(const char *path, const uint8_t *buf, size_t len,
  * like a shell script with the executable bit set, we leave it alone
  * rather than lexing it as C. */
 static int scanFile(const char *path, const ScanOptions *opt, FindingList *out,
-                    size_t *filesScanned, int allowSource) {
+                    size_t *filesScanned, int allowSource, int follow) {
     char *buf;
     size_t len;
-    int rc = readFile(path, &buf, &len);
-    if (rc != 0) return rc < 0 ? -1 : 0;
+    int rc = readFile(path, &buf, &len, follow);
+    if (rc != 0) return -1;
 
     if (len > 0 && binDetect((const uint8_t *)buf, len) != BIN_NONE) {
+        if (!walkBinary(path, (const uint8_t *)buf, len, opt->includeExports, out)) {
+            fprintf(stderr, "ianus: unsupported or incomplete binary symbol scan: '%s'\n", path);
+            free(buf);
+            return -1;
+        }
         (*filesScanned)++;
-        walkBinary(path, (const uint8_t *)buf, len, opt->includeExports, out);
     } else if (allowSource) {
         (*filesScanned)++;
         if (len > 0) lexScan(buf, len, path, out);
@@ -203,12 +226,16 @@ static int walk(const char *path, size_t rootLen, int depth,
     if (S_ISREG(st.st_mode)) {
         /* A file named on the command line is scanned whatever its name. */
         if (depth == 0 || isSourceFile(path))
-            return scanFile(path, opt, out, filesScanned, 1);
+            return scanFile(path, opt, out, filesScanned, 1, depth == 0);
         if (isLibraryFile(path) || (st.st_mode & 0111))
-            return scanFile(path, opt, out, filesScanned, 0);
+            return scanFile(path, opt, out, filesScanned, 0, 0);
         return 0;
     }
-    if (!S_ISDIR(st.st_mode)) return 0;     /* Devices, sockets, FIFOs. */
+    if (!S_ISDIR(st.st_mode)) {
+        if (depth != 0) return 0; /* Devices, sockets, FIFOs inside tree. */
+        fprintf(stderr, "ianus: unsupported explicit path '%s'\n", path);
+        return -1;
+    }
 
     DIR *dir = opendir(path);
     if (dir == NULL) {
@@ -223,7 +250,13 @@ static int walk(const char *path, size_t rootLen, int depth,
     int addSlash = pathLen > 0 && path[pathLen - 1] != '/';
     struct dirent *de;
 
-    while ((de = readdir(dir)) != NULL) {
+    for (;;) {
+        errno = 0;
+        de = readdir(dir);
+        if (!de) {
+            if (errno) { fprintf(stderr, "ianus: readdir failed on '%s': %s\n", path, strerror(errno)); failed = 1; }
+            break;
+        }
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..") ||
             !strcmp(de->d_name, ".git")) continue;
 
@@ -233,7 +266,7 @@ static int walk(const char *path, size_t rootLen, int depth,
         if (walk(child, rootLen, depth + 1, opt, out, filesScanned) != 0) failed = 1;
         free(child);
     }
-    closedir(dir);
+    if (closedir(dir) != 0) failed = 1;
     return failed ? -1 : 0;
 }
 

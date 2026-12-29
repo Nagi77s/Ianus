@@ -32,6 +32,8 @@ jobs:
         run: make e2e
       - name: Reference suite
         run: make corpus
+      - name: Inventory comparison tests
+        run: make diff-test
 
   schemas:
     runs-on: ubuntu-latest
